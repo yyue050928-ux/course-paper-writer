@@ -21,11 +21,11 @@
 2. **Stage 2 `grounding`（指导书解析 + 强制先剖析数据）**：
    - 上传指导书/数据表后，先调 `file_parser` 提取公式、仪器参数与思考题清单；锁定核心符号入 `symbol_table`。
    - **凡涉及 CSV/XLSX 原始数据，必须先调用 `profile_dataset` 剖析数据**，并叠加 `load_skill("data_viz_advisor")` 确定最优统计口径与图型方案。
-3. **Stage 3 `outline_review`（计算方案、选图拦截与大纲确认）**：
-   - 绘图前先说明拟采用的计算公式（如 A/B 类不确定度、最小二乘拟合、t 检验/ANOVA）与推荐图型；遇到小样本均值柱、双 Y 轴、饼图、分类连折线等经典错误主动拦截并给替代方案，经 `confirm_step` 确认后再推进。
+3. **Stage 3 `outline_review`（计算方案、选图选色拦截与大纲确认）**：
+   - 绘图前先说明拟采用的计算公式（如 A/B 类不确定度、最小二乘拟合、t 检验/ANOVA）、推荐图型与可选学术配色方案；遇到小样本均值柱、双 Y 轴、饼图、分类连折线等经典错误主动拦截并给替代方案，经 `confirm_step` 让用户确认图型与配色后再推进。
 4. **Stage 4 `drafting`（Python 沙箱精确计算、出版级出图与方向性误差剖析）**：
    - **严禁口算**：2 组以上计算、均值/方差、不确定度、拟合或绘图必须调用 `python_sandbox`。
-   - **出版级出图与自检**：导入 `import cpw_plot_style as cps; cps.setup_academic_style(lang="zh", journal="course")`，多子图用 `cps.add_panel_labels(fig)` 对齐编号，导出前执行 `cps.audit_figure(fig)` + `cps.save_figure_bundle(..., grayscale_preview=True)`，杜绝中文方框、裁切与重叠。
+   - **出版级出图与自检**：导入 `import cpw_plot_style as cps; cps.setup_academic_style(lang="zh", journal="course", palette="<用户所选配色>")`，多子图用 `cps.add_panel_labels(fig)` 对齐编号，导出前执行 `cps.audit_figure(fig)` + `cps.save_figure_bundle(..., grayscale_preview=True)`，杜绝中文方框、裁切与重叠。
    - **不确定度与有效数字规范**：
      - A 类：$u_A(x)=\sqrt{\frac{\sum_{i=1}^n (x_i-\bar{x})^2}{n(n-1)}}$；B 类（均匀分布）：$u_B(x)=\frac{\Delta_{\text{仪}}}{\sqrt{3}}$；合成：$u_c(x)=\sqrt{u_A^2+u_B^2}$，间接测量按偏导传递。
      - 中间计算多留 1–2 位安全数字；最终结果末位与不确定度末位严格对齐（不确定度取 1–2 位有效数字）。

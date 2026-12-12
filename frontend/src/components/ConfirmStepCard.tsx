@@ -29,9 +29,10 @@ export function ConfirmStepCard({ item, onResolve }: Props) {
 
   const pickOption = async (opt: string, idx: number) => {
     setSubmitting(true);
+    const isRejectOrModify = /取消|暂缓|暂不|拒绝|退回|调整大纲|修改大纲|重新规划/.test(opt);
     try {
       await onResolve(item.request_id, {
-        confirmed: idx === 0,
+        confirmed: idx === 0 || !isRejectOrModify,
         selected_option: opt,
       });
     } finally {

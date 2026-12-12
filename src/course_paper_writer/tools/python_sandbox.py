@@ -32,6 +32,63 @@ OKABE_ITO = [
     "#333333",  # Dark gray
 ]
 
+ACADEMIC_PALETTES = {
+    "okabe_ito": OKABE_ITO,
+    "nature_npg": [
+        "#E64B35",  # Coral Red
+        "#4DBBD5",  # Cyan Blue
+        "#00A087",  # Emerald Teal
+        "#3C5488",  # Deep Navy
+        "#F39B7F",  # Soft Salmon
+        "#8491B4",  # Slate Blue
+        "#91D1C2",  # Mint
+        "#7E6148",  # Earth Brown
+    ],
+    "science_aaas": [
+        "#3B4992",  # AAAS Blue
+        "#EE0000",  # Vivid Red
+        "#008B45",  # Forest Green
+        "#631879",  # Royal Purple
+        "#008280",  # Deep Teal
+        "#BB0021",  # Crimson
+        "#5F559B",  # Indigo
+        "#808180",  # Neutral Gray
+    ],
+    "academic_blue_violet": [
+        "#3B82F6",  # Glacier Blue
+        "#7C3AED",  # Lilac Violet
+        "#EC4899",  # Velvet Pink
+        "#0EA5E9",  # Sky Cyan
+        "#14B8A6",  # Academic Teal
+        "#6366F1",  # Indigo
+        "#F59E0B",  # Warm Amber
+        "#475569",  # Slate
+    ],
+    "muted_morandi": [
+        "#4E79A7",  # Steel Blue
+        "#F28E2B",  # Muted Orange
+        "#59A14F",  # Sage Green
+        "#B07AA1",  # Dusty Plum
+        "#76B7B2",  # Soft Teal
+        "#E15759",  # Muted Coral
+        "#EDC948",  # Ochre
+        "#79706E",  # Warm Gray
+    ],
+    "grayscale_print": [
+        "#111111",  # Ink Black
+        "#525252",  # Dark Gray
+        "#878787",  # Mid Gray
+        "#BDBDBD",  # Light Gray
+        "#333333",  # Charcoal
+        "#737373",  # Stone Gray
+    ],
+}
+
+
+def get_palette(name: str = "okabe_ito") -> list[str]:
+    """Return a copy of the named publication-grade color palette."""
+    return list(ACADEMIC_PALETTES.get(name, OKABE_ITO))
+
 JOURNAL_PRESETS = {
     "course": {"single_w": 4.5, "double_w": 6.8, "font_size": 9.5, "line_w": 1.2, "panel_style": "paren"},
     "zh_core": {"single_w": 3.15, "double_w": 6.7, "font_size": 8.5, "line_w": 1.0, "panel_style": "paren"},
@@ -50,12 +107,19 @@ PANEL_STYLES = {
 }
 
 
-def setup_academic_style(lang: str = "zh", serif_zh: bool = False, journal: str = "course") -> dict:
-    """Configure publication-grade Matplotlib styling with CJK font auto-detection, journal presets & colorblind palette."""
+def setup_academic_style(
+    lang: str = "zh",
+    serif_zh: bool = False,
+    journal: str = "course",
+    palette: str = "okabe_ito",
+) -> dict:
+    """Configure publication-grade Matplotlib styling with CJK font auto-detection, journal presets & named palettes."""
     import matplotlib as mpl
     from matplotlib import font_manager
 
     preset = JOURNAL_PRESETS.get(journal, JOURNAL_PRESETS["course"])
+    resolved_palette = palette if palette in ACADEMIC_PALETTES else "okabe_ito"
+    palette_colors = list(ACADEMIC_PALETTES[resolved_palette])
     use_serif_zh = bool(serif_zh or journal == "zh_core")
 
     available = {f.name for f in font_manager.fontManager.ttflist}
@@ -94,7 +158,7 @@ def setup_academic_style(lang: str = "zh", serif_zh: bool = False, journal: str 
 
     base_fs = preset["font_size"]
     mpl.rcParams["axes.unicode_minus"] = False
-    mpl.rcParams["axes.prop_cycle"] = mpl.cycler(color=OKABE_ITO)
+    mpl.rcParams["axes.prop_cycle"] = mpl.cycler(color=palette_colors)
     mpl.rcParams["axes.spines.top"] = False
     mpl.rcParams["axes.spines.right"] = False
     mpl.rcParams["axes.grid"] = True
@@ -115,6 +179,9 @@ def setup_academic_style(lang: str = "zh", serif_zh: bool = False, journal: str 
     return {
         "font": chosen_font,
         "journal": journal,
+        "palette": resolved_palette,
+        "palette_colors": palette_colors,
+        "available_palettes": list(ACADEMIC_PALETTES.keys()),
         "single_col_in": preset["single_w"],
         "double_col_in": preset["double_w"],
         "cjk_ready": chosen_font != "DejaVu Sans" or lang != "zh",

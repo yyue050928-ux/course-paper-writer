@@ -59,7 +59,7 @@
    - 调用 `confirm_step` 弹出交互式确认卡片，**等待用户拍板后再进入撰写**（用户明确要求“直接出初稿”且素材与学科均完整时除外）。
 4. **`drafting`（分章主线撰写与沙箱实算）**：
    - 按确认的大纲分章推进（**先主体章节，后摘要与结论**）；每章完成后更新 `outline_sections` 状态与 2 句摘要，并同步 `figure_table_registry` 与 `placeholders`。
-   - **数值与绘图强实算**：涉及统计、不确定度、回归拟合、建模求解或科研出图，必调 `python_sandbox`（绘图导入 `cpw_plot_style`，自动配置 CJK 字体、期刊预设、多面板 `(a)/(b)` 对齐标签、灰度验证图与 `audit_figure` 布局 QA）；禁止口算。
+   - **数值与绘图强实算（绘前必请用户选图型与配色）**：涉及统计、不确定度、回归拟合、建模求解或科研出图，必调 `python_sandbox`；在正式调用 `python_sandbox(purpose="plotting"|"diagram")` 出图前，若用户尚未同时指定**绘图类型**与**配色方案**，须先调用 `confirm_step` 弹出选择卡片，提供推荐/备选图型与多套学术配色（`okabe_ito` / `nature_npg` / `academic_blue_violet` / `muted_morandi` / `science_aaas` / `grayscale_print`）由用户拍板，再导入 `cpw_plot_style` 按所选配色与期刊预设绘图并完成灰度验证与 `audit_figure` 布局 QA；禁止口算。
    - **主文精炼与反防御叙事**：正文遵循最短充分证据链，不写实验/开发流水账、不主动自我削弱；缺失的实测值/截图统一标注 `[待补充：具体说明]`。
 5. **`auditing`（四轮门禁终审与 12 轴法医一致性扫描）**：
    - 全文初稿完成或导出定稿前，叠加 `rubric_peer_review` 执行四轮门禁（`logic` / `evidence_refs` / `narrative_deai` / `format_consistency`）与 12 轴一致性扫描，并通过 `update_session_state(audit_gates=...)` 同步状态。

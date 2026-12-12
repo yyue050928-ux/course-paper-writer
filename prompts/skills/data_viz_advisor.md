@@ -24,6 +24,12 @@
    | `jet` / `rainbow` 彩虹色图或无 colorbar | 亮度非单调制造伪峰，色盲不可辨 | **`viridis` / `cividis` / `RdBu_r`** + 带单位 colorbar |
    | 颜色超过 7 种 / 跨图同变量不同色 | 超出记忆容量，跨图对照极难 | 建全局 `palette` 锁定配色，>6 类改直接标注或拆子图 |
    | 误差棒/阴影不交代类型 | 审稿人无法判断是 SD / SEM 还是 95% CI | 图注必写误差定义、样本量 `n` 与检验口径 |
+5. **绘前「图型 + 配色方案」交互挑选门禁（必调 `confirm_step`）**：
+   - 凡准备调用 `python_sandbox(purpose="plotting")` 正式出图前，**除非用户在当前对话中已明确同时指定了图型与配色风格**，否则**必须先调用 `confirm_step`** 弹出交互式选择卡片，把选择权交给学生：
+     - `step_title` 示例：`选择绘图类型与配色方案`；
+     - `summary` 中清晰列出：① 基于数据剖析的**推荐主图型**与**备选图型**（及被拦截的误导图型原因）；② 内置可选学术配色方案（`okabe_ito` 色盲经典 / `nature_npg` Nature 顶刊冷暖 / `academic_blue_violet` 冰川蓝紫清雅 / `muted_morandi` 低饱和莫兰迪 / `science_aaas` Science 沉稳 / `grayscale_print` 黑白打印高对比）；
+     - `options` 提供 **3–5 个一键组合选项**（覆盖至少 2 种图型与至少 3 种配色，第 1 项为首选推荐），并保持 `allow_custom_input: true` 方便学生自由混搭（如“选小提琴图 + Nature NPG 配色”或自定义色号）。
+   - 用户确认后，将选定配色传入 `cps.setup_academic_style(..., palette="<所选key>")` 并在全篇所有图表保持同一配色口径。
 
 ## 2. 多面板证据链架构（1 张主图 = 1 个核心结果问题）
 需要多子图组合时，避免“纯镜像堆指标”（如 a: R²、b: R² 检验、c: MAPE、d: MAPE 检验），改为让各子图承担**互补的推断角色**：
@@ -39,7 +45,8 @@
    ```python
    import cpw_plot_style as cps
    # journal 可选: "course"（课程报告默认）| "zh_core"（中文核心宋体+TNR）| "ieee" | "nature" | "elsevier"
-   cps.setup_academic_style(lang="zh", journal="course")
+   # palette 可选: "okabe_ito" | "nature_npg" | "academic_blue_violet" | "muted_morandi" | "science_aaas" | "grayscale_print"
+   cps.setup_academic_style(lang="zh", journal="course", palette="okabe_ito")
    # ... 绘图（曲线叠加颜色 + 线型/marker 双重编码，坐标轴必带“物理量 符号 / 单位”）...
    cps.add_panel_labels(fig, style="paren")          # 多面板自动横竖对齐 (a) (b) (c)
    qa = cps.audit_figure(fig)                        # 自检刻度重叠、文字裁切与面板行对齐

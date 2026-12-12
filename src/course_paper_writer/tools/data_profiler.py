@@ -296,6 +296,39 @@ def profile_dataset(
             }
         )
 
+    palette_recommendations: list[dict[str, Any]] = [
+        {
+            "key": "okabe_ito",
+            "label": "Okabe-Ito 经典色盲友好配色（默认推荐）",
+            "best_for": "通用实验报告、理工科对比曲线与多分组散点",
+            "preview_hex": ["#0072B2", "#E69F00", "#009E73", "#CC79A7"],
+        },
+        {
+            "key": "nature_npg",
+            "label": "Nature NPG 顶刊冷暖对比配色",
+            "best_for": "生命/化学/材料/交叉学科高区分度多面板图",
+            "preview_hex": ["#E64B35", "#4DBBD5", "#00A087", "#3C5488"],
+        },
+        {
+            "key": "academic_blue_violet",
+            "label": "冰川蓝紫清雅配色",
+            "best_for": "计算机/软件工程课设图表、现代风答辩 PPT 配图",
+            "preview_hex": ["#3B82F6", "#7C3AED", "#EC4899", "#14B8A6"],
+        },
+        {
+            "key": "muted_morandi",
+            "label": "低饱和科研莫兰迪配色",
+            "best_for": "经管社科实证图、中文核心期刊克制排版",
+            "preview_hex": ["#4E79A7", "#F28E2B", "#59A14F", "#B07AA1"],
+        },
+        {
+            "key": "grayscale_print",
+            "label": "黑白打印高对比配色（叠加线型/标记）",
+            "best_for": "需黑白纸质打印提交的实验报告或传统课程论文",
+            "preview_hex": ["#111111", "#525252", "#878787", "#BDBDBD"],
+        },
+    ]
+
     return {
         "ok": True,
         "file_name": resolved.name,
@@ -309,5 +342,10 @@ def profile_dataset(
         "columns": columns_summary,
         "warnings": warnings,
         "chart_recommendations": recommendations,
-        "plotting_reminder": "使用 python_sandbox 绘图时请优先 `import cpw_plot_style as cps; cps.setup_academic_style(lang='zh')` 并调用 `cps.audit_figure(fig)` 自检，图注须交代误差类型（SD/SEM/CI/IQR）与样本量 n。",
+        "palette_recommendations": palette_recommendations,
+        "plotting_reminder": (
+            "调用 python_sandbox 正式绘图前，若用户未事先同时指定图型与配色，请先调用 confirm_step 弹出选择卡片，"
+            "向用户提供推荐图型/备选图型及配色方案（okabe_ito / nature_npg / academic_blue_violet / muted_morandi / grayscale_print）供挑选；"
+            "用户确认后再执行 `import cpw_plot_style as cps; cps.setup_academic_style(lang='zh', palette='<所选key>')` 并调用 `cps.audit_figure(fig)` 自检。"
+        ),
     }

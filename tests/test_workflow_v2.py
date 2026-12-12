@@ -424,3 +424,172 @@ def test_session_state_audit_gates_and_ref_verification_persistence(v2_settings:
     assert reloaded.audit_gates[0].label == "论证逻辑与采分闭环"
     assert reloaded.verified_references[0].verification_status == "check_suggested"
     assert len(reloaded.rubric_items) == 2
+
+
+def test_plot_type_and_color_palette_selection_workflow(v2_settings: Settings) -> None:
+    import asyncio
+    import json
+    from types import SimpleNamespace
+
+    from course_paper_writer.agent import CourseworkAgent
+    from course_paper_writer.approval import ApprovalPolicy
+
+    # 1. System prompt with data_viz_advisor + diagram_architect explicitly mandates pre-plot chart & palette confirm_step
+    pm = PromptManager(v2_settings)
+    st = SessionState(session_id="sess_plot_choice")
+    st.apply_patch(
+        {
+            "project_meta": {"course_name": "大学物理实验", "discipline": "science", "discipline_confirmed": True},
+            "stage": "drafting",
+        }
+    )
+    st.mark_skill_loaded("lab_report")
+    st.mark_skill_loaded("data_viz_advisor")
+    st.mark_skill_loaded("diagram_architect")
+    sys_prompt = pm.build_system_prompt(st)
+    assert "绘前「图型 + 配色方案」交互挑选门禁" in sys_prompt
+    assert "academic_blue_violet" in sys_prompt
+    assert "nature_npg" in sys_prompt
+    assert "confirm_step" in sys_prompt
+
+    # 2. profile_dataset exposes both chart_recommendations and palette_recommendations + confirm_step reminder
+    upload_dir = v2_settings.uploads_dir / "sess_plot_choice"
+    upload_dir.mkdir(parents=True, exist_ok=True)
+    (upload_dir / "exp_data.csv").write_text(
+        "group,value\n对照组,1.79\n对照组,1.81\n对照组,1.78\n对照组,1.80\n实验组,1.92\n实验组,1.95\n实验组,1.91\n实验组,1.94\n",
+        encoding="utf-8",
+    )
+    prof = profile_dataset(file_path="exp_data.csv", allowed_roots=[upload_dir], group_by="group")
+    assert prof["ok"] is True
+    assert len(prof["chart_recommendations"]) >= 1
+    palette_keys = {p["key"] for p in prof["palette_recommendations"]}
+    assert {"okabe_ito", "nature_npg", "academic_blue_violet", "muted_morandi", "grayscale_print"} <= palette_keys
+    assert "confirm_step" in prof["plotting_reminder"]
+
+    # 3. End-to-end CourseworkAgent flow: profile -> confirm_step (user picks chart type + palette) -> python_sandbox
+    captured_confirm: dict[str, object] = {}
+
+    class _FakeCompletions:
+        def __init__(self) -> None:
+            self.step = 0
+
+        async def create(self, **kwargs):
+            self.step += 1
+            if self.step == 1:
+                tc = SimpleNamespace(
+                    id="call_prof",
+                    function=SimpleNamespace(
+                        name="profile_dataset",
+                        arguments=json.dumps({"file_path": "exp_data.csv", "group_by": "group"}),
+                    ),
+                )
+                return SimpleNamespace(choices=[SimpleNamespace(message=SimpleNamespace(content="", tool_calls=[tc]))])
+            if self.step == 2:
+                tc = SimpleNamespace(
+                    id="call_confirm_plot",
+                    function=SimpleNamespace(
+                        name="confirm_step",
+                        arguments=json.dumps(
+                            {
+                                "step_title": "选择绘图类型与配色方案",
+                                "summary": "每组样本量 n=4（已拦截裸均值柱），请确认绘图类型与配色方案：",
+                                "options": [
+                                    "Stripplot 原始点图+均值线 · Okabe-Ito 经典色盲友好配色（推荐）",
+                                    "Stripplot 原始点图+均值线 · Nature NPG 冷暖对比配色",
+                                    "配对连线点图 · 冰川蓝紫清雅配色（academic_blue_violet）",
+                                    "Stripplot 原始点图+均值线 · 黑白打印高对比配色（grayscale_print）",
+                                ],
+                                "allow_custom_input": True,
+                            },
+                            ensure_ascii=False,
+                        ),
+                    ),
+                )
+                return SimpleNamespace(choices=[SimpleNamespace(message=SimpleNamespace(content="", tool_calls=[tc]))])
+            if self.step == 3:
+                # Inspect the tool result from confirm_step and honor the chosen palette
+                tool_msgs = [m for m in kwargs["messages"] if m.get("role") == "tool"]
+                last_confirm = json.loads(tool_msgs[-1]["content"])
+                chosen_palette = "academic_blue_violet" if "academic_blue_violet" in last_confirm["selected_option"] else "okabe_ito"
+                plot_code = (
+                    "import matplotlib.pyplot as plt\n"
+                    "import cpw_plot_style as cps\n"
+                    f"info = cps.setup_academic_style(lang='zh', journal='course', palette='{chosen_palette}')\n"
+                    "fig, ax = plt.subplots(figsize=(4.5, 3.2))\n"
+                    "ax.plot([1, 2, 3, 4], [1.79, 1.81, 1.78, 1.80], 'o-', label='对照组')\n"
+                    "ax.plot([1, 2, 3, 4], [1.92, 1.95, 1.91, 1.94], 's--', label='实验组')\n"
+                    "ax.set_xlabel('样本编号')\n"
+                    "ax.set_ylabel('实测周期 T / s')\n"
+                    "ax.legend()\n"
+                    "qa = cps.audit_figure(fig)\n"
+                    "cps.save_figure_bundle(fig, 'chosen_palette_fig', formats=('png', 'svg'), grayscale_preview=True)\n"
+                    "print('PALETTE:', info['palette'], 'FIRST_HEX:', info['palette_colors'][0], 'QA_OK:', qa['ok'])\n"
+                )
+                tc = SimpleNamespace(
+                    id="call_plot",
+                    function=SimpleNamespace(
+                        name="python_sandbox",
+                        arguments=json.dumps({"code": plot_code, "purpose": "plotting"}, ensure_ascii=False),
+                    ),
+                )
+                return SimpleNamespace(choices=[SimpleNamespace(message=SimpleNamespace(content="", tool_calls=[tc]))])
+            return SimpleNamespace(
+                choices=[
+                    SimpleNamespace(
+                        message=SimpleNamespace(
+                            content="已按你选择的「配对连线点图 + 冰川蓝紫清雅配色（academic_blue_violet）」完成出图与自检。",
+                            tool_calls=[],
+                        )
+                    )
+                ]
+            )
+
+    fake_client = SimpleNamespace(chat=SimpleNamespace(completions=_FakeCompletions()))
+    agent = CourseworkAgent(
+        settings=v2_settings,
+        client=fake_client,
+        approval_policy=ApprovalPolicy(mode="auto"),
+    )
+    agent.store.save_state(st)
+
+    async def on_confirm(title: str, summary: str, options: list[str], allow_custom: bool) -> dict[str, object]:
+        captured_confirm["title"] = title
+        captured_confirm["summary"] = summary
+        captured_confirm["options"] = options
+        captured_confirm["allow_custom"] = allow_custom
+        # Simulate user choosing Option 3 (paired line plot + academic_blue_violet)
+        return {"ok": True, "confirmed": True, "selected_option": options[2], "user_comment": ""}
+
+    res = asyncio.run(
+        agent.chat(
+            "请根据 exp_data.csv 帮我画一张实验对比图",
+            session_id="sess_plot_choice",
+            stream=False,
+            on_confirm_step=on_confirm,
+        )
+    )
+
+    assert captured_confirm["title"] == "选择绘图类型与配色方案"
+    assert len(captured_confirm["options"]) == 4  # type: ignore[arg-type]
+    assert captured_confirm["allow_custom"] is True
+    tool_order = [ev["tool"] for ev in res.tool_events]
+    assert tool_order == ["profile_dataset", "confirm_step", "python_sandbox"]
+    sandbox_ev = res.tool_events[-1]["result"]
+    assert sandbox_ev["ok"] is True
+    assert "PALETTE: academic_blue_violet FIRST_HEX: #3B82F6 QA_OK: True" in sandbox_ev["stdout"]
+    assert any(p.endswith("chosen_palette_fig.png") for p in res.generated_files)
+
+    # 4. Also verify palette switching & unknown-palette fallback directly in cpw_plot_style
+    fallback_res = run_python_sandbox(
+        code=(
+            "import cpw_plot_style as cps\n"
+            "a = cps.setup_academic_style(palette='nature_npg')\n"
+            "b = cps.setup_academic_style(palette='nonexistent_theme')\n"
+            "print(a['palette'], a['palette_colors'][0], b['palette'], len(cps.get_palette('grayscale_print')))\n"
+        ),
+        purpose="plotting",
+        sandbox_root=v2_settings.sandbox_dir,
+        session_id="sess_palette_unit",
+    )
+    assert fallback_res["ok"] is True
+    assert "nature_npg #E64B35 okabe_ito 6" in fallback_res["stdout"]
