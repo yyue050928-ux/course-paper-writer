@@ -48,6 +48,8 @@ export type AuditGateStatus = "pending" | "passed" | "warning" | "failed";
 
 export type ApprovalMode = "strict" | "confirm" | "auto";
 
+export type CitationStyleType = "gbt7714" | "apa" | "ieee";
+
 export interface AuthUser {
   user_id: string;
   username: string;
@@ -100,7 +102,7 @@ export interface ProjectMeta {
   major: string;
   title: string;
   target_word_count?: number | null;
-  citation_style: "gbt7714" | "apa" | "ieee";
+  citation_style: CitationStyleType;
   output_format: "markdown" | "latex" | "docx";
   language: "zh-CN" | "en-US";
 }
@@ -261,6 +263,22 @@ export const DISCIPLINE_LABELS: Record<Exclude<DisciplineType, "">, string> = {
   econ_mgmt: "经管社科",
   humanities: "文史哲法",
   medical_interdisciplinary: "医农交叉",
+};
+
+export const CITATION_STYLE_OPTIONS: ReadonlyArray<{
+  key: CitationStyleType;
+  label: string;
+  hint: string;
+}> = [
+  { key: "gbt7714", label: "国标 GB/T 7714", hint: "中文课程论文默认 · [1] 作者. 题名[J]" },
+  { key: "apa", label: "APA 第 7 版", hint: "经管/心理/社科常用 · (Author, Year)" },
+  { key: "ieee", label: "IEEE 规范", hint: "计科/电子工程常用 · [1] A. Author" },
+];
+
+export const CITATION_STYLE_LABELS: Record<CitationStyleType, string> = {
+  gbt7714: "国标 GB/T 7714",
+  apa: "APA",
+  ieee: "IEEE",
 };
 
 export const SPECIALIST_SKILL_LABELS: Record<SpecialistSkillType, string> = {

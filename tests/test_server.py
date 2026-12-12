@@ -265,6 +265,46 @@ def test_sse_streaming_with_interactive_approval(server_settings: Settings) -> N
                 assert "confirm_step_request" in seen_events
                 assert "done" in seen_events
                 assert "已完成实验计算与大纲确认" in "".join(tokens_acc)
+
+                # Citation style endpoint updates and persists per-session citation style
+                patch_ok = await client.patch(
+                    f"/api/sessions/{sid}/citation-style",
+                    json={"citation_style": "ieee"},
+                    headers=headers,
+                )
+                assert patch_ok.status_code == 200
+                assert patch_ok.json()["state"]["project_meta"]["citation_style"] == "ieee"
+                fetched = await client.get(f"/api/sessions/{sid}", headers=headers)
+                assert fetched.status_code == 200
+                assert fetched.json()["state"]["project_meta"]["citation_style"] == "ieee"
+
+                patch_bad = await client.patch(
+                    f"/api/sessions/{sid}/citation-style",
+                    json={"citation_style": "unknown_style"},
+                    headers=headers,
+                )
+                assert patch_bad.status_code == 422
+
+                # Rename session endpoint updates title and persists in session list
+                rename_ok = await client.patch(
+                    f"/api/sessions/{sid}/title",
+                    json={"title": "  单摆重力加速度实验报告  "},
+                    headers=headers,
+                )
+                assert rename_ok.status_code == 200
+                assert rename_ok.json()["state"]["project_meta"]["title"] == "单摆重力加速度实验报告"
+                sessions_after = (await client.get("/api/sessions", headers=headers)).json()["sessions"]
+                assert any(
+                    item["session_id"] == sid and item["title"] == "单摆重力加速度实验报告"
+                    for item in sessions_after
+                )
+
+                rename_blank = await client.patch(
+                    f"/api/sessions/{sid}/title",
+                    json={"title": "   "},
+                    headers=headers,
+                )
+                assert rename_blank.status_code == 422
         finally:
             server.should_exit = True
             await srv_task

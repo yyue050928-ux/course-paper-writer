@@ -1,9 +1,10 @@
-import { useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import {
   AlertCircle,
   BookOpen,
   Check,
   CheckCircle2,
+  ChevronDown,
   Copy,
   Download,
   FileOutput,
@@ -13,8 +14,18 @@ import {
   X,
 } from "lucide-react";
 import { api } from "../api";
-import type { ArtifactItem, AuditGateStatus, SessionState, VerificationStatus } from "../types";
-import { DISCIPLINE_LABELS } from "../types";
+import type {
+  ArtifactItem,
+  AuditGateStatus,
+  CitationStyleType,
+  SessionState,
+  VerificationStatus,
+} from "../types";
+import {
+  CITATION_STYLE_LABELS,
+  CITATION_STYLE_OPTIONS,
+  DISCIPLINE_LABELS,
+} from "../types";
 
 const REF_BADGE_MAP: Record<VerificationStatus, { label: string; cls: string }> = {
   verified: { label: "已核验", cls: "bg-teal-50 text-teal-700 ring-teal-200/80" },
@@ -35,14 +46,36 @@ interface Props {
   state: SessionState | null;
   artifacts: ArtifactItem[];
   onQuickPrompt: (prompt: string) => void;
+  onCitationStyleChange?: (style: CitationStyleType) => void;
   onClose?: () => void;
 }
 
 type TabKey = "outline" | "refs" | "placeholders" | "artifacts";
 
-export function InspectorPanel({ state, artifacts, onQuickPrompt, onClose }: Props) {
+export function InspectorPanel({
+  state,
+  artifacts,
+  onQuickPrompt,
+  onCitationStyleChange,
+  onClose,
+}: Props) {
   const [tab, setTab] = useState<TabKey>("outline");
   const [copiedIdx, setCopiedIdx] = useState<number | null>(null);
+  const [showCitationMenu, setShowCitationMenu] = useState(false);
+  const citationMenuRef = useRef<HTMLDivElement | null>(null);
+
+  useEffect(() => {
+    if (!showCitationMenu) return;
+    const handlePointerDown = (ev: MouseEvent) => {
+      if (citationMenuRef.current && !citationMenuRef.current.contains(ev.target as Node)) {
+        setShowCitationMenu(false);
+      }
+    };
+    document.addEventListener("mousedown", handlePointerDown);
+    return () => document.removeEventListener("mousedown", handlePointerDown);
+  }, [showCitationMenu]);
+
+  const currentCitationStyle: CitationStyleType = state?.project_meta.citation_style || "gbt7714";
 
   const outlines = state?.outline_sections || [];
   const rubrics = state?.rubric_items || [];
@@ -73,11 +106,50 @@ export function InspectorPanel({ state, artifacts, onQuickPrompt, onClose }: Pro
                 {DISCIPLINE_LABELS[state.project_meta.discipline]}
               </span>
             )}
-            {state?.project_meta.citation_style && (
-              <span className="rounded-full bg-violet-50 px-2 py-0.5 font-mono text-[10px] font-medium uppercase text-violet-600">
-                {state.project_meta.citation_style}
-              </span>
-            )}
+            <div className="relative" ref={citationMenuRef}>
+              <button
+                type="button"
+                onClick={() => setShowCitationMenu((v) => !v)}
+                className="inline-flex items-center gap-0.5 rounded-full bg-violet-50 px-2 py-0.5 text-[10px] font-medium text-violet-700 ring-1 ring-violet-200/70 transition hover:bg-violet-100/80"
+                title="切换参考文献引用格式"
+              >
+                <span>{CITATION_STYLE_LABELS[currentCitationStyle]}</span>
+                <ChevronDown className="h-2.5 w-2.5 opacity-70" />
+              </button>
+              {showCitationMenu && (
+                <div className="glass-card absolute right-0 top-7 z-40 w-56 rounded-2xl border border-violet-200/90 p-1.5 shadow-xl">
+                  <div className="px-2.5 py-1 text-[10px] font-medium text-slate-400">
+                    选择参考文献引用格式
+                  </div>
+                  {CITATION_STYLE_OPTIONS.map((opt) => {
+                    const active = currentCitationStyle === opt.key;
+                    return (
+                      <button
+                        key={opt.key}
+                        type="button"
+                        onClick={() => {
+                          setShowCitationMenu(false);
+                          if (opt.key !== currentCitationStyle) {
+                            onCitationStyleChange?.(opt.key);
+                          }
+                        }}
+                        className={`flex w-full items-center justify-between rounded-xl px-2.5 py-1.5 text-left text-xs transition ${
+                          active
+                            ? "bg-violet-50 font-semibold text-violet-700"
+                            : "text-slate-700 hover:bg-slate-50"
+                        }`}
+                      >
+                        <div>
+                          <div>{opt.label}</div>
+                          <div className="text-[10px] font-normal text-slate-400">{opt.hint}</div>
+                        </div>
+                        {active && <Check className="h-3.5 w-3.5 shrink-0 text-violet-600" />}
+                      </button>
+                    );
+                  })}
+                </div>
+              )}
+            </div>
             {onClose && (
               <button
                 type="button"

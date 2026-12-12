@@ -2,6 +2,7 @@ import type {
   ApprovalMode,
   ArtifactItem,
   AuthUser,
+  CitationStyleType,
   DisciplineType,
   HealthInfo,
   ModelSettingsInfo,
@@ -128,6 +129,18 @@ export const api = {
     apiFetch<{ ok: boolean; state: SessionState }>(`/api/sessions/${sessionId}/discipline`, {
       method: "PATCH",
       body: JSON.stringify(payload),
+    }),
+
+  setCitationStyle: (sessionId: string, citation_style: CitationStyleType) =>
+    apiFetch<{ ok: boolean; state: SessionState }>(`/api/sessions/${sessionId}/citation-style`, {
+      method: "PATCH",
+      body: JSON.stringify({ citation_style }),
+    }),
+
+  renameSession: (sessionId: string, title: string) =>
+    apiFetch<{ ok: boolean; state: SessionState }>(`/api/sessions/${sessionId}/title`, {
+      method: "PATCH",
+      body: JSON.stringify({ title }),
     }),
 
   uploadFile: (sessionId: string, file: File) => {

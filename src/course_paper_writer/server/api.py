@@ -30,7 +30,7 @@ from course_paper_writer.auth import (
 )
 from course_paper_writer.config import Settings
 from course_paper_writer.server.broker import ApprovalRegistry
-from course_paper_writer.state import DisciplineType, SQLiteSessionStore
+from course_paper_writer.state import CitationStyle, DisciplineType, SQLiteSessionStore
 
 MAX_UPLOAD_BYTES = 15 * 1024 * 1024  # 15 MB per file
 _SAFE_FILENAME_RE = re.compile(r"[^a-zA-Z0-9._\u4e00-\u9fa5-]")
@@ -59,6 +59,14 @@ class DisciplineBody(BaseModel):
     discipline: DisciplineType
     course_name: str | None = None
     confirmed: bool = True
+
+
+class CitationStyleBody(BaseModel):
+    citation_style: CitationStyle
+
+
+class RenameSessionBody(BaseModel):
+    title: str = Field(min_length=1, max_length=120)
 
 
 class ChatBody(BaseModel):
@@ -199,7 +207,7 @@ def create_app(
             raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="账号不存在或已失效。")
         return user
 
-    app = FastAPI(title="Course Paper Writer API", version="0.2.2")
+    app = FastAPI(title="Course Paper Writer API", version="0.2.3")
     app.add_middleware(
         CORSMiddleware,
         allow_origins=list(cfg.cors_origins),
@@ -462,6 +470,35 @@ def create_app(
         state.project_meta.discipline_confirmed = bool(body.discipline and body.confirmed)
         if body.course_name is not None:
             state.project_meta.course_name = body.course_name.strip()
+        session_store.save_state(state, user_id=user.user_id)
+        return {"ok": True, "state": state.model_dump()}
+
+    @app.patch("/api/sessions/{session_id}/citation-style")
+    async def update_citation_style(
+        session_id: str,
+        body: CitationStyleBody,
+        user: UserRecord = Depends(get_current_user),
+    ) -> dict[str, Any]:
+        state = session_store.load_state(session_id, user_id=user.user_id)
+        if state is None:
+            raise HTTPException(status_code=404, detail="会话不存在或无权访问。")
+        state.project_meta.citation_style = body.citation_style
+        session_store.save_state(state, user_id=user.user_id)
+        return {"ok": True, "state": state.model_dump()}
+
+    @app.patch("/api/sessions/{session_id}/title")
+    async def rename_session(
+        session_id: str,
+        body: RenameSessionBody,
+        user: UserRecord = Depends(get_current_user),
+    ) -> dict[str, Any]:
+        cleaned = body.title.strip()
+        if not cleaned:
+            raise HTTPException(status_code=422, detail="任务名称不能为空。")
+        state = session_store.load_state(session_id, user_id=user.user_id)
+        if state is None:
+            raise HTTPException(status_code=404, detail="会话不存在或无权访问。")
+        state.project_meta.title = cleaned
         session_store.save_state(state, user_id=user.user_id)
         return {"ok": True, "state": state.model_dump()}
 

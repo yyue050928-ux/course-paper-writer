@@ -31,6 +31,7 @@ import type {
   ArtifactItem,
   AuthUser,
   ChatTurnItem,
+  CitationStyleType,
   DisciplineType,
   HealthInfo,
   ModelSettingsInfo,
@@ -42,6 +43,7 @@ import type {
   UploadedFileItem,
 } from "./types";
 import {
+  CITATION_STYLE_LABELS,
   DISCIPLINE_LABELS,
   DISCIPLINE_OPTIONS,
   SCENARIO_LABELS,
@@ -289,6 +291,15 @@ export default function App() {
     setTimeout(() => setToast((cur) => (cur === msg ? "" : cur)), 3200);
   };
 
+  const clearActiveSession = useCallback(() => {
+    setActiveSessionId("");
+    setSessionState(null);
+    setMessages([]);
+    setFiles([]);
+    setArtifacts([]);
+    setApprovalMode("confirm");
+  }, []);
+
   const loadSessionDetail = useCallback(async (sid: string) => {
     const detail = await api.getSession(sid);
     setActiveSessionId(sid);
@@ -368,13 +379,13 @@ export default function App() {
         if (list.length > 0) {
           await loadSessionDetail(list[0].session_id);
         } else {
-          await createAndOpenSession();
+          clearActiveSession();
         }
       } catch (err) {
         notify(err instanceof Error ? err.message : "加载会话失败");
       }
     })();
-  }, [user, refreshSessions, loadSessionDetail, createAndOpenSession]);
+  }, [user, refreshSessions, loadSessionDetail, clearActiveSession]);
 
   // Smooth scroll to bottom on message updates
   useEffect(() => {
@@ -443,6 +454,35 @@ export default function App() {
     }
   };
 
+  const handleCitationStyleChange = async (citationStyle: CitationStyleType) => {
+    let sid = activeSessionId;
+    if (!sid) {
+      sid = await createAndOpenSession();
+    }
+    try {
+      const res = await api.setCitationStyle(sid, citationStyle);
+      setSessionState(res.state);
+      notify(`已切换参考文献格式：${CITATION_STYLE_LABELS[citationStyle]}`);
+    } catch (err) {
+      notify(err instanceof Error ? err.message : "更新参考文献格式失败");
+    }
+  };
+
+  const handleRenameSession = async (sid: string, title: string) => {
+    const trimmed = title.trim();
+    if (!trimmed) return;
+    try {
+      const res = await api.renameSession(sid, trimmed);
+      if (sid === activeSessionId) {
+        setSessionState(res.state);
+      }
+      await refreshSessions();
+      notify(`已重命名任务：${trimmed}`);
+    } catch (err) {
+      notify(err instanceof Error ? err.message : "重命名失败");
+    }
+  };
+
   const handleDeleteSession = async (sid: string) => {
     try {
       await api.deleteSession(sid);
@@ -451,7 +491,7 @@ export default function App() {
         if (list.length > 0) {
           await loadSessionDetail(list[0].session_id);
         } else {
-          await createAndOpenSession();
+          clearActiveSession();
         }
       }
     } catch (err) {
@@ -677,6 +717,7 @@ export default function App() {
             uploading={uploading}
             onNewSession={(sc) => void createAndOpenSession(sc)}
             onSelectSession={(sid) => void loadSessionDetail(sid)}
+            onRenameSession={(sid, title) => handleRenameSession(sid, title)}
             onDeleteSession={(sid) => void handleDeleteSession(sid)}
             onUploadFiles={(fl) => void handleUploadFiles(fl)}
             onOpenSettings={() => setShowSettings(true)}
@@ -1150,6 +1191,7 @@ export default function App() {
               state={sessionState}
               artifacts={artifacts}
               onQuickPrompt={(p) => void sendMessage(p)}
+              onCitationStyleChange={(style) => void handleCitationStyleChange(style)}
               onClose={() => setShowInspector(false)}
             />
           </div>

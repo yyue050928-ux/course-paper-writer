@@ -9,7 +9,7 @@ on:
       version:
         description: "Version label for manual test builds"
         required: false
-        default: "0.2.2-dev"
+        default: "0.2.3-dev"
 
 permissions:
   contents: write
