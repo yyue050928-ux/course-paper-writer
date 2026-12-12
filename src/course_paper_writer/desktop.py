@@ -41,10 +41,14 @@ def run_internal_sandbox_script(script_path: str | Path) -> int:
 
 
 def maybe_handle_internal_sandbox(argv: Sequence[str] | None = None) -> None:
-    """Intercept `--internal-sandbox-exec <script>` before loading GUI/server dependencies."""
+    """Intercept internal helper flags before loading GUI/server dependencies."""
     args = list(sys.argv if argv is None else argv)
     if len(args) >= 3 and args[1] == "--internal-sandbox-exec":
         raise SystemExit(run_internal_sandbox_script(args[2]))
+    if len(args) >= 2 and args[1] == "--internal-mcp-server":
+        from course_paper_writer.mcp_bridge import run_mcp_bridge
+
+        raise SystemExit(run_mcp_bridge(args[2:]))
 
 
 def find_free_port(host: str = "127.0.0.1") -> int:

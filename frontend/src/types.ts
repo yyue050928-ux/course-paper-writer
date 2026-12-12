@@ -59,6 +59,33 @@ export interface AuthUser {
   created_at: string;
 }
 
+export type LLMProviderType = "api" | "codex_cli" | "antigravity_cli";
+
+export interface CLIModelOption {
+  id: string;
+  label: string;
+}
+
+export interface CLIProviderStatus {
+  provider: Exclude<LLMProviderType, "api">;
+  display_name: string;
+  binary_name: string;
+  installed: boolean;
+  binary_path: string;
+  version: string;
+  logged_in: boolean;
+  ready: boolean;
+  status_detail: string;
+  install_hint: string;
+  login_hint: string;
+  models: CLIModelOption[];
+}
+
+export interface CLIStatusResponse {
+  desktop_mode: boolean;
+  providers: Record<Exclude<LLMProviderType, "api">, CLIProviderStatus>;
+}
+
 export interface HealthInfo {
   status: string;
   has_llm_key: boolean;
@@ -66,16 +93,21 @@ export interface HealthInfo {
   sandbox_backend: string;
   desktop_mode?: boolean;
   allow_user_api_keys?: boolean;
+  cli_backends_enabled?: boolean;
 }
 
 export interface ModelSettingsInfo {
   allow_edit: boolean;
+  cli_backends_enabled?: boolean;
+  llm_provider?: LLMProviderType;
+  cli_model?: string;
   llm_base_url: string;
   llm_model: string;
   llm_temperature: number;
   has_user_api_key: boolean;
   has_server_api_key: boolean;
   has_effective_api_key: boolean;
+  has_effective_backend?: boolean;
   llm_api_key_masked: string;
   web_search_provider: "" | "tavily" | "bocha";
   has_web_search_key: boolean;
@@ -84,6 +116,8 @@ export interface ModelSettingsInfo {
 }
 
 export interface SaveModelSettingsPayload {
+  llm_provider?: LLMProviderType;
+  cli_model?: string;
   llm_api_key?: string;
   clear_llm_api_key?: boolean;
   llm_base_url?: string;
@@ -320,4 +354,6 @@ export const TOOL_LABELS: Record<string, string> = {
   python_sandbox: "Python 计算与绘图",
   document_exporter: "导出格式化文档",
   export_defense_pptx: "生成可编辑答辩 PPT",
+  cli_command: "沙箱终端命令",
+  cli_file_change: "工作区文件变更",
 };

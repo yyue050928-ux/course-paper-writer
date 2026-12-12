@@ -47,6 +47,9 @@ def default_desktop_data_dir() -> Path:
 @dataclass(slots=True)
 class Settings:
     project_root: Path = field(default_factory=_default_project_root)
+    llm_provider: str = "api"  # api | codex_cli | antigravity_cli
+    cli_model: str = ""
+    cli_timeout_sec: int = 600
     llm_api_key: str = ""
     llm_base_url: str = "https://api.deepseek.com/v1"
     llm_model: str = "deepseek-chat"
@@ -92,8 +95,15 @@ class Settings:
         sandbox_backend = os.getenv("SANDBOX_BACKEND", "auto").strip().lower() or "auto"
         allow_user_keys = os.getenv("ALLOW_USER_API_KEYS", "true").strip().lower() in {"1", "true", "yes", "on"}
 
+        llm_provider = os.getenv("LLM_PROVIDER", "api").strip().lower() or "api"
+        if llm_provider not in {"api", "codex_cli", "antigravity_cli"} or not desktop_mode:
+            llm_provider = "api"
+
         return cls(
             project_root=root,
+            llm_provider=llm_provider,
+            cli_model=os.getenv("CLI_MODEL", "").strip() if desktop_mode else "",
+            cli_timeout_sec=int(os.getenv("CLI_TIMEOUT_SEC", "600")),
             llm_api_key=os.getenv("LLM_API_KEY", "").strip(),
             llm_base_url=os.getenv("LLM_BASE_URL", "https://api.deepseek.com/v1").strip(),
             llm_model=os.getenv("LLM_MODEL", "deepseek-chat").strip(),

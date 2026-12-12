@@ -6,6 +6,7 @@ import {
   KeyRound,
   Pencil,
   Plus,
+  Terminal,
   Trash2,
   UploadCloud,
   X,
@@ -308,27 +309,45 @@ export function Sidebar({
 
       {/* Student Profile & Model API Key Status */}
       <div className="border-t border-stone-200/80 bg-white/55 px-4 py-3">
-        {onOpenSettings && (
-          <button
-            type="button"
-            onClick={onOpenSettings}
-            className="mb-2.5 flex w-full items-center justify-between rounded-xl border border-stone-200/85 bg-white/85 px-3 py-2 text-left text-[11px] transition hover:border-claude-300 hover:bg-claude-50/50"
-          >
-            <span className="flex min-w-0 items-center gap-2">
-              <span
-                className={`h-2 w-2 shrink-0 rounded-full ${
-                  modelSettings?.has_effective_api_key ? "bg-emerald-500" : "bg-claude-400"
-                }`}
-              />
-              <span className="truncate font-medium text-stone-700">
-                {modelSettings?.has_effective_api_key
-                  ? modelSettings.llm_model
-                  : "配置模型与 API Key"}
+        {onOpenSettings && (() => {
+          const isCliMode =
+            modelSettings?.llm_provider === "codex_cli" ||
+            modelSettings?.llm_provider === "antigravity_cli";
+          const backendReady = Boolean(
+            modelSettings?.has_effective_backend ?? modelSettings?.has_effective_api_key
+          );
+          const providerLabel =
+            modelSettings?.llm_provider === "codex_cli"
+              ? `Codex CLI${modelSettings.cli_model ? ` · ${modelSettings.cli_model}` : ""}`
+              : modelSettings?.llm_provider === "antigravity_cli"
+                ? `Antigravity CLI${modelSettings.cli_model ? ` · ${modelSettings.cli_model}` : ""}`
+                : backendReady
+                  ? modelSettings?.llm_model || "已配置 API"
+                  : desktopMode
+                    ? "配置 API 或本地 CLI"
+                    : "配置模型与 API Key";
+          return (
+            <button
+              type="button"
+              onClick={onOpenSettings}
+              className="mb-2.5 flex w-full items-center justify-between rounded-xl border border-stone-200/85 bg-white/85 px-3 py-2 text-left text-[11px] transition hover:border-claude-300 hover:bg-claude-50/50"
+            >
+              <span className="flex min-w-0 items-center gap-2">
+                <span
+                  className={`h-2 w-2 shrink-0 rounded-full ${
+                    backendReady ? "bg-emerald-500" : "bg-claude-400"
+                  }`}
+                />
+                <span className="truncate font-medium text-stone-700">{providerLabel}</span>
               </span>
-            </span>
-            <KeyRound className="ml-2 h-3.5 w-3.5 shrink-0 text-claude-500" />
-          </button>
-        )}
+              {isCliMode ? (
+                <Terminal className="ml-2 h-3.5 w-3.5 shrink-0 text-claude-500" />
+              ) : (
+                <KeyRound className="ml-2 h-3.5 w-3.5 shrink-0 text-claude-500" />
+              )}
+            </button>
+          );
+        })()}
 
         <div className="flex items-center justify-between gap-2">
           <div className="flex min-w-0 items-center gap-2.5">

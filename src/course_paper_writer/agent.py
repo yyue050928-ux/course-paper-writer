@@ -68,6 +68,7 @@ class CourseworkAgent:
         settings: Settings | None = None,
         client: Any | None = None,
         approval_policy: ApprovalPolicy | None = None,
+        cli_runner: Any | None = None,
     ) -> None:
         self.settings = settings or Settings.from_env()
         self.settings.ensure_dirs()
@@ -76,6 +77,7 @@ class CourseworkAgent:
         self.tools = ToolRegistry(self.settings, self.prompts, self.store)
         self.approval_policy = approval_policy or ApprovalPolicy(mode="confirm")
         self._client = client
+        self._cli_runner = cli_runner
         # Optional thinking strength: "off" | "low" | "medium" | "high" (None = provider default)
         self.reasoning_effort: str | None = None
         self._reasoning_unsupported = False
@@ -244,6 +246,17 @@ class CourseworkAgent:
         history.append(user_msg)
         self.store.append_message(state.session_id, user_msg)
 
+        if self.settings.llm_provider in {"codex_cli", "antigravity_cli"} and self._client is None:
+            return await self._chat_via_local_cli(
+                state=state,
+                user_message=user_message,
+                on_stream_start=on_stream_start,
+                on_token=on_token,
+                on_stream_end=on_stream_end,
+                on_tool_start=on_tool_start,
+                on_tool_end=on_tool_end,
+            )
+
         client = self._get_client()
         tool_events: list[dict[str, Any]] = []
         generated_files: list[str] = []
@@ -376,4 +389,57 @@ class CourseworkAgent:
             state=state,
             tool_events=tool_events,
             generated_files=generated_files,
+        )
+
+    async def _chat_via_local_cli(
+        self,
+        *,
+        state: SessionState,
+        user_message: str,
+        on_stream_start: StreamStartHook | None,
+        on_token: TokenHook | None,
+        on_stream_end: StreamEndHook | None,
+        on_tool_start: ToolStartHook | None,
+        on_tool_end: ToolEndHook | None,
+    ) -> AgentTurnResult:
+        from course_paper_writer.cli_backend import CLIAgentRunner
+
+        if not self.settings.desktop_mode:
+            raise PermissionError("本地官方 CLI 模式仅允许在单机桌面端使用。")
+
+        runner = self._cli_runner or CLIAgentRunner(
+            settings=self.settings,
+            prompts=self.prompts,
+            store=self.store,
+        )
+        provider = self.settings.llm_provider
+        out = await runner.run_turn(
+            provider=provider,  # type: ignore[arg-type]
+            state=state,
+            user_message=user_message,
+            uploaded_files=self.list_session_files(state.session_id),
+            approval_mode=self.approval_policy.mode,
+            reasoning_effort=self.reasoning_effort,
+            on_stream_start=on_stream_start,
+            on_token=on_token,
+            on_stream_end=on_stream_end,
+            on_tool_start=on_tool_start,
+            on_tool_end=on_tool_end,
+        )
+
+        # Reload session ledger updated by the local MCP bridge subprocess during this turn.
+        fresh_state = self.store.load_state(state.session_id) or state
+        thread_key = "codex" if provider == "codex_cli" else "antigravity"
+        if out.thread_id:
+            fresh_state.cli_threads[thread_key] = out.thread_id
+        self.store.save_state(fresh_state)
+
+        assistant_msg = {"role": "assistant", "content": out.reply}
+        self.store.append_message(fresh_state.session_id, assistant_msg)
+        return AgentTurnResult(
+            session_id=fresh_state.session_id,
+            reply=out.reply,
+            state=fresh_state,
+            tool_events=out.tool_events,
+            generated_files=out.generated_files,
         )

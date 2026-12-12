@@ -5,9 +5,10 @@ from __future__ import annotations
 import json
 import sqlite3
 import uuid
+from contextlib import contextmanager
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import Any, Literal
+from typing import Any, Iterator, Literal
 
 from pydantic import BaseModel, Field
 
@@ -196,6 +197,7 @@ class SessionState(BaseModel):
     verified_references: list[VerifiedReference] = Field(default_factory=list)
     placeholders: list[PlaceholderItem] = Field(default_factory=list)
     audit_gates: list[AuditGate] = Field(default_factory=list)
+    cli_threads: dict[str, str] = Field(default_factory=dict)
 
     def mark_skill_loaded(self, skill_name: SkillName) -> None:
         if skill_name in PRIMARY_SCENARIOS:
@@ -305,7 +307,7 @@ class SessionState(BaseModel):
 
     def render_for_prompt(self) -> str:
         """Compact XML-wrapped ledger for system prompt injection."""
-        payload = self.model_dump(exclude_none=True)
+        payload = self.model_dump(exclude_none=True, exclude={"cli_threads"})
         # Keep empty collections out to save tokens when session starts
         compact = {
             k: v
@@ -323,10 +325,17 @@ class SQLiteSessionStore:
         self.db_path.parent.mkdir(parents=True, exist_ok=True)
         self._init_db()
 
-    def _connect(self) -> sqlite3.Connection:
-        conn = sqlite3.connect(self.db_path)
+    @contextmanager
+    def _connect(self) -> Iterator[sqlite3.Connection]:
+        conn = sqlite3.connect(self.db_path, timeout=15.0)
         conn.row_factory = sqlite3.Row
-        return conn
+        conn.execute("PRAGMA busy_timeout = 15000")
+        conn.execute("PRAGMA journal_mode = WAL")
+        try:
+            with conn:
+                yield conn
+        finally:
+            conn.close()
 
     def _init_db(self) -> None:
         with self._connect() as conn:

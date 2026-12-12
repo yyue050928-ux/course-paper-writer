@@ -21,6 +21,8 @@ binaries = []
 hiddenimports = [
     "course_paper_writer",
     "course_paper_writer.desktop",
+    "course_paper_writer.cli_backend",
+    "course_paper_writer.mcp_bridge",
     "course_paper_writer.server.api",
     "course_paper_writer.server.broker",
     "uvicorn.logging",
@@ -122,7 +124,7 @@ if sys.platform == "darwin":
         bundle_identifier="io.github.coursepaperwriter.desktop",
         info_plist={
             "CFBundleDisplayName": "Course Paper Writer",
-            "CFBundleShortVersionString": "0.3.0",
+            "CFBundleShortVersionString": "0.4.0",
             "NSHighResolutionCapable": True,
         },
     )

@@ -11,10 +11,11 @@ import secrets
 import sqlite3
 import time
 import uuid
+from contextlib import contextmanager
 from dataclasses import dataclass
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import Any
+from typing import Any, Iterator
 
 _USERNAME_RE = re.compile(r"^[a-zA-Z0-9_\u4e00-\u9fa5-]{2,32}$")
 
@@ -45,6 +46,8 @@ class UserRecord:
 
 @dataclass(slots=True)
 class UserModelSettings:
+    llm_provider: str = "api"  # api | codex_cli | antigravity_cli
+    cli_model: str = ""
     llm_api_key: str = ""
     llm_base_url: str = ""
     llm_model: str = ""
@@ -131,10 +134,17 @@ class AuthStore:
         self.db_path.parent.mkdir(parents=True, exist_ok=True)
         self._init_db()
 
-    def _connect(self) -> sqlite3.Connection:
-        conn = sqlite3.connect(self.db_path)
+    @contextmanager
+    def _connect(self) -> Iterator[sqlite3.Connection]:
+        conn = sqlite3.connect(self.db_path, timeout=15.0)
         conn.row_factory = sqlite3.Row
-        return conn
+        conn.execute("PRAGMA busy_timeout = 15000")
+        conn.execute("PRAGMA journal_mode = WAL")
+        try:
+            with conn:
+                yield conn
+        finally:
+            conn.close()
 
     def _init_db(self) -> None:
         with self._connect() as conn:
@@ -151,6 +161,8 @@ class AuthStore:
                 );
                 CREATE TABLE IF NOT EXISTS user_settings (
                     user_id TEXT PRIMARY KEY,
+                    llm_provider TEXT NOT NULL DEFAULT 'api',
+                    cli_model TEXT NOT NULL DEFAULT '',
                     llm_api_key TEXT NOT NULL DEFAULT '',
                     llm_base_url TEXT NOT NULL DEFAULT '',
                     llm_model TEXT NOT NULL DEFAULT '',
@@ -162,6 +174,12 @@ class AuthStore:
                 );
                 """
             )
+            # Seamless migration for existing databases created prior to local CLI provider support
+            cols = {r["name"] for r in conn.execute("PRAGMA table_info(user_settings)").fetchall()}
+            if "llm_provider" not in cols:
+                conn.execute("ALTER TABLE user_settings ADD COLUMN llm_provider TEXT NOT NULL DEFAULT 'api'")
+            if "cli_model" not in cols:
+                conn.execute("ALTER TABLE user_settings ADD COLUMN cli_model TEXT NOT NULL DEFAULT ''")
 
     def register_user(
         self,
@@ -249,6 +267,8 @@ class AuthStore:
         if row is None:
             return UserModelSettings()
         return UserModelSettings(
+            llm_provider=row["llm_provider"] or "api",
+            cli_model=row["cli_model"] or "",
             llm_api_key=row["llm_api_key"] or "",
             llm_base_url=row["llm_base_url"] or "",
             llm_model=row["llm_model"] or "",
@@ -262,6 +282,8 @@ class AuthStore:
         self,
         user_id: str,
         *,
+        llm_provider: str | None = None,
+        cli_model: str | None = None,
         llm_api_key: str | None = None,
         clear_llm_api_key: bool = False,
         llm_base_url: str | None = None,
@@ -287,6 +309,10 @@ class AuthStore:
         else:
             final_web_key = existing.web_search_api_key
 
+        final_provider = llm_provider.strip() if llm_provider is not None else existing.llm_provider
+        if final_provider not in {"api", "codex_cli", "antigravity_cli"}:
+            final_provider = "api"
+        final_cli_model = cli_model.strip() if cli_model is not None else existing.cli_model
         final_base_url = llm_base_url.strip() if llm_base_url is not None else existing.llm_base_url
         final_model = llm_model.strip() if llm_model is not None else existing.llm_model
         final_temp = llm_temperature if llm_temperature is not None else existing.llm_temperature
@@ -305,11 +331,13 @@ class AuthStore:
             conn.execute(
                 """
                 INSERT INTO user_settings (
-                    user_id, llm_api_key, llm_base_url, llm_model, llm_temperature,
+                    user_id, llm_provider, cli_model, llm_api_key, llm_base_url, llm_model, llm_temperature,
                     web_search_provider, web_search_api_key, academic_contact_email, updated_at
                 )
-                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                 ON CONFLICT(user_id) DO UPDATE SET
+                    llm_provider = excluded.llm_provider,
+                    cli_model = excluded.cli_model,
                     llm_api_key = excluded.llm_api_key,
                     llm_base_url = excluded.llm_base_url,
                     llm_model = excluded.llm_model,
@@ -321,6 +349,8 @@ class AuthStore:
                 """,
                 (
                     user_id,
+                    final_provider,
+                    final_cli_model,
                     final_llm_key,
                     final_base_url,
                     final_model,

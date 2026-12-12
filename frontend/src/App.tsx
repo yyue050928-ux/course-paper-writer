@@ -518,8 +518,15 @@ export default function App() {
     const text = (textOverride ?? input).trim();
     if (!text || streaming) return;
 
-    if (modelSettings && !modelSettings.has_effective_api_key) {
-      notify("请先在「模型设置」中填入大模型 API Key 再开始写作");
+    const backendReady = Boolean(
+      modelSettings?.has_effective_backend ?? modelSettings?.has_effective_api_key
+    );
+    if (modelSettings && !backendReady) {
+      notify(
+        health?.cli_backends_enabled
+          ? "请先在「模型设置」中配置 API Key 或切换为本地官方 CLI（Codex / Antigravity）"
+          : "请先在「模型设置」中填入大模型 API Key 再开始写作"
+      );
       setShowSettings(true);
       return;
     }
@@ -748,7 +755,11 @@ export default function App() {
         onClose={() => setShowSettings(false)}
         onSaved={(next) => {
           setModelSettings(next);
-          if (next.has_effective_api_key) {
+          if (next.llm_provider === "codex_cli") {
+            notify("已切换为本地 Codex CLI 模式，可以开始写作");
+          } else if (next.llm_provider === "antigravity_cli") {
+            notify("已切换为本地 Antigravity CLI 模式，可以开始写作");
+          } else if (next.has_effective_backend ?? next.has_effective_api_key) {
             notify(`已保存模型配置（${next.llm_model}），可以开始正式写作`);
           } else {
             notify("模型配置已更新");
@@ -849,26 +860,37 @@ export default function App() {
               ))}
             </div>
 
-            {(health?.allow_user_api_keys ?? true) && (
-              <button
-                type="button"
-                onClick={() => setShowSettings(true)}
-                className={`inline-flex shrink-0 whitespace-nowrap items-center gap-1.5 rounded-xl px-2.5 py-1 text-[11px] font-medium transition ${
-                  modelSettings?.has_effective_api_key
-                    ? "bg-white/80 text-stone-600 ring-1 ring-stone-200/80 hover:border-claude-300 hover:text-claude-700"
-                    : "bg-claude-50 text-claude-700 ring-1 ring-claude-200/90 hover:ring-claude-300"
-                }`}
-                title="配置大模型 API Key、Base URL 与联网检索"
-              >
-                <span
-                  className={`h-1.5 w-1.5 rounded-full ${
-                    modelSettings?.has_effective_api_key ? "bg-emerald-500" : "bg-claude-400"
+            {(health?.allow_user_api_keys ?? true) && (() => {
+              const backendReady = Boolean(
+                modelSettings?.has_effective_backend ?? modelSettings?.has_effective_api_key
+              );
+              const btnLabel =
+                modelSettings?.llm_provider === "codex_cli"
+                  ? "Codex CLI"
+                  : modelSettings?.llm_provider === "antigravity_cli"
+                    ? "Antigravity CLI"
+                    : "模型设置";
+              return (
+                <button
+                  type="button"
+                  onClick={() => setShowSettings(true)}
+                  className={`inline-flex shrink-0 whitespace-nowrap items-center gap-1.5 rounded-xl px-2.5 py-1 text-[11px] font-medium transition ${
+                    backendReady
+                      ? "bg-white/80 text-stone-600 ring-1 ring-stone-200/80 hover:border-claude-300 hover:text-claude-700"
+                      : "bg-claude-50 text-claude-700 ring-1 ring-claude-200/90 hover:ring-claude-300"
                   }`}
-                />
-                <SlidersHorizontal className="h-3 w-3" />
-                模型设置
-              </button>
-            )}
+                  title="配置大模型 API Key 或本地官方 CLI（Codex / Antigravity）"
+                >
+                  <span
+                    className={`h-1.5 w-1.5 rounded-full ${
+                      backendReady ? "bg-emerald-500" : "bg-claude-400"
+                    }`}
+                  />
+                  <SlidersHorizontal className="h-3 w-3" />
+                  {btnLabel}
+                </button>
+              );
+            })()}
 
             <button
               type="button"
@@ -1038,7 +1060,7 @@ export default function App() {
                   ))}
                 </div>
 
-                {modelSettings && !modelSettings.has_effective_api_key && (
+                {modelSettings && !(modelSettings.has_effective_backend ?? modelSettings.has_effective_api_key) && (
                   <div className="mt-6 text-center">
                     <button
                       type="button"
@@ -1046,7 +1068,9 @@ export default function App() {
                       className="inline-flex items-center gap-2 rounded-full border border-claude-200/90 bg-white/90 px-4 py-2 text-xs font-medium text-claude-700 shadow-2xs transition hover:border-claude-300 hover:bg-claude-50/60"
                     >
                       <SlidersHorizontal className="h-3.5 w-3.5 text-claude-500" />
-                      首次使用请先配置你的大模型 API Key（支持 DeepSeek / 通义千问 / Kimi / OpenAI）
+                      {health?.cli_backends_enabled
+                        ? "首次使用请配置大模型 API Key，或直接连接本机 Codex / Antigravity 官方 CLI"
+                        : "首次使用请先配置你的大模型 API Key（支持 DeepSeek / 通义千问 / Kimi / OpenAI）"}
                     </button>
                   </div>
                 )}
@@ -1179,7 +1203,7 @@ export default function App() {
                 className="max-h-40 min-h-[40px] min-w-0 flex-1 resize-none bg-transparent py-2 text-sm text-stone-800 placeholder:text-stone-400 focus:outline-none"
               />
 
-              {modelSettings?.has_effective_api_key && (
+              {(modelSettings?.has_effective_backend ?? modelSettings?.has_effective_api_key) && (
                 <ReasoningEffortSlider
                   value={reasoningEffort}
                   disabled={streaming}

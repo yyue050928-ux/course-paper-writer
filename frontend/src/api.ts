@@ -3,8 +3,10 @@ import type {
   ArtifactItem,
   AuthUser,
   CitationStyleType,
+  CLIStatusResponse,
   DisciplineType,
   HealthInfo,
+  LLMProviderType,
   ModelSettingsInfo,
   SaveModelSettingsPayload,
   ScenarioType,
@@ -79,13 +81,21 @@ export const api = {
 
   getSettings: () => apiFetch<ModelSettingsInfo>("/api/settings"),
 
+  getCliStatus: () => apiFetch<CLIStatusResponse>("/api/cli/status"),
+
   saveSettings: (payload: SaveModelSettingsPayload) =>
     apiFetch<ModelSettingsInfo>("/api/settings", {
       method: "PUT",
       body: JSON.stringify(payload),
     }),
 
-  testSettings: (payload: { llm_api_key?: string; llm_base_url?: string; llm_model?: string }) =>
+  testSettings: (payload: {
+    llm_provider?: LLMProviderType;
+    cli_model?: string;
+    llm_api_key?: string;
+    llm_base_url?: string;
+    llm_model?: string;
+  }) =>
     apiFetch<{ ok: boolean; message: string }>("/api/settings/test", {
       method: "POST",
       body: JSON.stringify(payload),

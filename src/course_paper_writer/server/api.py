@@ -28,6 +28,12 @@ from course_paper_writer.auth import (
     decode_jwt,
     mask_secret,
 )
+from course_paper_writer.cli_backend import (
+    CLI_PROVIDER_IDS,
+    detect_all_cli_providers,
+    detect_antigravity_status,
+    detect_codex_status,
+)
 from course_paper_writer.config import Settings
 from course_paper_writer.server.broker import ApprovalRegistry
 from course_paper_writer.state import CitationStyle, DisciplineType, SQLiteSessionStore
@@ -89,6 +95,8 @@ class ModeBody(BaseModel):
 
 
 class ModelSettingsBody(BaseModel):
+    llm_provider: Literal["api", "codex_cli", "antigravity_cli"] | None = None
+    cli_model: str | None = Field(default=None, max_length=128)
     llm_api_key: str | None = Field(default=None, max_length=512)
     clear_llm_api_key: bool = False
     llm_base_url: str | None = Field(default=None, max_length=512)
@@ -101,6 +109,8 @@ class ModelSettingsBody(BaseModel):
 
 
 class TestConnectionBody(BaseModel):
+    llm_provider: Literal["api", "codex_cli", "antigravity_cli"] | None = None
+    cli_model: str | None = Field(default=None, max_length=128)
     llm_api_key: str | None = Field(default=None, max_length=512)
     llm_base_url: str | None = Field(default=None, max_length=512)
     llm_model: str | None = Field(default=None, max_length=128)
@@ -122,7 +132,7 @@ def _list_session_artifacts(settings: Settings, session_id: str) -> list[dict[st
         if not root.is_dir():
             continue
         for p in sorted(root.iterdir()):
-            if not p.is_file() or p.name.startswith("_run_") or p.name == "cpw_plot_style.py":
+            if not p.is_file() or p.name.startswith(("_run_", ".")) or p.name == "cpw_plot_style.py":
                 continue
             items.append(
                 {
@@ -153,6 +163,8 @@ def create_app(
     settings: Settings | None = None,
     *,
     llm_client_factory: Any | None = None,
+    cli_runner_factory: Any | None = None,
+    cli_status_detector: Any | None = None,
 ) -> FastAPI:
     cfg = settings or Settings.from_env()
     cfg.ensure_dirs()
@@ -171,8 +183,13 @@ def create_app(
         u_cfg = auth_store.get_user_settings(user.user_id)
         if not (cfg.allow_user_api_keys or cfg.desktop_mode):
             return cfg, UserModelSettings()
+        resolved_provider = (u_cfg.llm_provider or cfg.llm_provider or "api") if cfg.desktop_mode else "api"
+        if resolved_provider not in {"api", "codex_cli", "antigravity_cli"}:
+            resolved_provider = "api"
         effective = replace(
             cfg,
+            llm_provider=resolved_provider,
+            cli_model=(u_cfg.cli_model or cfg.cli_model) if cfg.desktop_mode else "",
             llm_api_key=u_cfg.llm_api_key or cfg.llm_api_key,
             llm_base_url=u_cfg.llm_base_url or cfg.llm_base_url,
             llm_model=u_cfg.llm_model or cfg.llm_model,
@@ -186,7 +203,13 @@ def create_app(
     def build_agent(session_id: str, *, effective_cfg: Settings) -> CourseworkAgent:
         policy = get_policy(session_id)
         client = llm_client_factory() if llm_client_factory is not None else None
-        return CourseworkAgent(settings=effective_cfg, client=client, approval_policy=policy)
+        cli_runner = cli_runner_factory(effective_cfg) if cli_runner_factory is not None else None
+        return CourseworkAgent(
+            settings=effective_cfg,
+            client=client,
+            approval_policy=policy,
+            cli_runner=cli_runner,
+        )
 
     async def get_current_user(
         authorization: str | None = Header(default=None),
@@ -208,7 +231,7 @@ def create_app(
             raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="账号不存在或已失效。")
         return user
 
-    app = FastAPI(title="Course Paper Writer API", version="0.3.0")
+    app = FastAPI(title="Course Paper Writer API", version="0.4.0")
     app.add_middleware(
         CORSMiddleware,
         allow_origins=list(cfg.cors_origins),
@@ -226,6 +249,7 @@ def create_app(
             "sandbox_backend": cfg.sandbox_backend,
             "desktop_mode": cfg.desktop_mode,
             "allow_user_api_keys": cfg.allow_user_api_keys or cfg.desktop_mode,
+            "cli_backends_enabled": cfg.desktop_mode,
         }
 
     # === Auth ===
@@ -290,19 +314,41 @@ def create_app(
 
     # === User Model Settings (Desktop & BYOK) ===
     def _serialize_settings(effective: Settings, u_cfg: UserModelSettings) -> dict[str, Any]:
+        is_cli_mode = cfg.desktop_mode and effective.llm_provider in CLI_PROVIDER_IDS
         return {
             "allow_edit": cfg.allow_user_api_keys or cfg.desktop_mode,
+            "cli_backends_enabled": cfg.desktop_mode,
+            "llm_provider": effective.llm_provider if cfg.desktop_mode else "api",
+            "cli_model": effective.cli_model if cfg.desktop_mode else "",
             "llm_base_url": effective.llm_base_url,
             "llm_model": effective.llm_model,
             "llm_temperature": effective.llm_temperature,
             "has_user_api_key": bool(u_cfg.llm_api_key),
             "has_server_api_key": bool(cfg.llm_api_key),
             "has_effective_api_key": bool(effective.llm_api_key),
+            "has_effective_backend": True if is_cli_mode else bool(effective.llm_api_key),
             "llm_api_key_masked": mask_secret(u_cfg.llm_api_key),
             "web_search_provider": effective.web_search_provider,
             "has_web_search_key": bool(effective.web_search_api_key),
             "web_search_api_key_masked": mask_secret(u_cfg.web_search_api_key),
             "academic_contact_email": effective.academic_contact_email,
+        }
+
+    @app.get("/api/cli/status")
+    async def get_cli_status(user: UserRecord = Depends(get_current_user)) -> dict[str, Any]:
+        if not cfg.desktop_mode:
+            raise HTTPException(
+                status_code=status.HTTP_403_FORBIDDEN,
+                detail="本地官方 CLI 模式仅在单机桌面客户端开放，多人 Web 服务已禁用。",
+            )
+        detector = cli_status_detector or detect_all_cli_providers
+        statuses = await detector()
+        return {
+            "desktop_mode": True,
+            "providers": {
+                k: (v.to_dict() if hasattr(v, "to_dict") else v)
+                for k, v in statuses.items()
+            },
         }
 
     @app.get("/api/settings")
@@ -317,12 +363,19 @@ def create_app(
     ) -> dict[str, Any]:
         if not (cfg.allow_user_api_keys or cfg.desktop_mode):
             raise HTTPException(status_code=403, detail="当前服务器不允许自定义模型配置。")
+        if body.llm_provider in CLI_PROVIDER_IDS and not cfg.desktop_mode:
+            raise HTTPException(
+                status_code=status.HTTP_403_FORBIDDEN,
+                detail="本地官方 CLI 模式仅限本地桌面端个人使用，Web 服务不允许启用。",
+            )
         if body.llm_base_url is not None:
             url_clean = body.llm_base_url.strip()
             if url_clean and not url_clean.startswith(("http://", "https://")):
                 raise HTTPException(status_code=400, detail="Base URL 必须以 http:// 或 https:// 开头。")
         auth_store.save_user_settings(
             user.user_id,
+            llm_provider=body.llm_provider if cfg.desktop_mode else "api",
+            cli_model=body.cli_model if cfg.desktop_mode else None,
             llm_api_key=body.llm_api_key,
             clear_llm_api_key=body.clear_llm_api_key,
             llm_base_url=body.llm_base_url,
@@ -344,6 +397,47 @@ def create_app(
         if not (cfg.allow_user_api_keys or cfg.desktop_mode):
             raise HTTPException(status_code=403, detail="当前服务器不允许测试自定义模型配置。")
         effective, _ = resolve_user_cfg(user)
+        target_provider = body.llm_provider or effective.llm_provider
+
+        if target_provider in CLI_PROVIDER_IDS:
+            if not cfg.desktop_mode:
+                raise HTTPException(
+                    status_code=status.HTTP_403_FORBIDDEN,
+                    detail="本地官方 CLI 模式仅在桌面客户端开放。",
+                )
+            if cli_status_detector is not None:
+                all_st = await cli_status_detector()
+                st_raw = all_st.get(target_provider)
+                st = st_raw.to_dict() if hasattr(st_raw, "to_dict") else (st_raw or {})
+            else:
+                st_obj = (
+                    await detect_codex_status()
+                    if target_provider == "codex_cli"
+                    else await detect_antigravity_status()
+                )
+                st = st_obj.to_dict()
+
+            if not st.get("installed"):
+                return {"ok": False, "message": st.get("status_detail") or "未检测到官方 CLI，请先安装。"}
+            if not st.get("logged_in"):
+                return {"ok": False, "message": st.get("status_detail") or "CLI 尚未登录，请先在终端完成官方登录。"}
+            requested_model = (body.cli_model if body.cli_model is not None else effective.cli_model).strip()
+            avail_models = st.get("models") or []
+            if target_provider == "antigravity_cli" and requested_model and avail_models:
+                valid_ids = {m["id"] for m in avail_models if isinstance(m, dict) and m.get("id")}
+                if valid_ids and requested_model not in valid_ids:
+                    sample = ", ".join(sorted(valid_ids)[:5])
+                    return {
+                        "ok": False,
+                        "message": f"模型 `{requested_model}` 不在当前 Antigravity 账号可用列表中（示例：{sample}）。",
+                    }
+            ver = f"（{st.get('version')}）" if st.get("version") else ""
+            model_note = f"，指定模型 `{requested_model}`" if requested_model else "，使用 CLI 默认模型"
+            return {
+                "ok": True,
+                "message": f"{st.get('display_name', target_provider)}{ver} 检测通过：{st.get('status_detail', '已就绪')}{model_note}。",
+            }
+
         api_key = (body.llm_api_key or "").strip() or effective.llm_api_key
         base_url = (body.llm_base_url or "").strip() or effective.llm_base_url
         model = (body.llm_model or "").strip() or effective.llm_model
@@ -568,7 +662,13 @@ def create_app(
             raise HTTPException(status_code=404, detail="会话不存在或无权访问。")
 
         effective_cfg, _ = resolve_user_cfg(user)
-        if not effective_cfg.llm_api_key and llm_client_factory is None:
+        if effective_cfg.llm_provider in CLI_PROVIDER_IDS:
+            if not cfg.desktop_mode:
+                raise HTTPException(
+                    status_code=status.HTTP_403_FORBIDDEN,
+                    detail="本地官方 CLI 模式仅限桌面客户端使用。",
+                )
+        elif not effective_cfg.llm_api_key and llm_client_factory is None:
             raise HTTPException(
                 status_code=status.HTTP_400_BAD_REQUEST,
                 detail="尚未配置大模型 API Key，请先点击右上角「模型设置」填写你的 API Key 后再开始写作。",
