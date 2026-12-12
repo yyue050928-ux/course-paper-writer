@@ -17,6 +17,13 @@ def _run(cmd: list[str], cwd: Path) -> None:
 
 
 def main() -> None:
+    for stream in (sys.stdout, sys.stderr):
+        if hasattr(stream, "reconfigure"):
+            try:
+                stream.reconfigure(encoding="utf-8", errors="replace")
+            except Exception:
+                pass
+
     parser = argparse.ArgumentParser(description="Build Course Paper Writer desktop bundle.")
     parser.add_argument("--skip-frontend", action="store_true", help="Reuse existing frontend/dist.")
     parser.add_argument("--installer", action="store_true", help="Also build Windows Inno Setup installer if iscc exists.")
@@ -26,7 +33,7 @@ def main() -> None:
     if not args.skip_frontend:
         npm_bin = shutil.which("npm") or shutil.which("npm.cmd")
         if not npm_bin:
-            raise SystemExit("未找到 npm，请先安装 Node.js 20+。")
+            raise SystemExit("npm not found. Please install Node.js 20+ first.")
         _run([npm_bin, "run", "build"], cwd=ROOT / "frontend")
 
     # Generate app icons (.png & .ico)
@@ -46,7 +53,7 @@ def main() -> None:
     )
 
     out_dir = ROOT / "dist" / "CoursePaperWriter"
-    print(f"\n构建完成：{out_dir}")
+    print(f"\nBuild complete: {out_dir}")
 
     if args.installer and sys.platform == "win32":
         iscc = shutil.which("iscc") or shutil.which("ISCC")
@@ -61,10 +68,11 @@ def main() -> None:
                     iscc = str(cand)
                     break
         if not iscc:
-            print("未检测到 Inno Setup (ISCC.exe)，跳过 .exe 安装包生成（便携版位于 dist/CoursePaperWriter）。")
-        else:
-            _run([iscc, f"/DAppVersion={args.version}", str(ROOT / "packaging" / "installer.iss")], cwd=ROOT)
-            print(f"Windows 安装包已生成于：{ROOT / 'dist' / 'installer'}")
+            raise SystemExit(
+                "Inno Setup (ISCC.exe) not found, cannot build Windows .exe installer."
+            )
+        _run([iscc, f"/DAppVersion={args.version}", str(ROOT / "packaging" / "installer.iss")], cwd=ROOT)
+        print(f"Windows installer created in: {ROOT / 'dist' / 'installer'}")
 
 
 if __name__ == "__main__":
