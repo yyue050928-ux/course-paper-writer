@@ -1,0 +1,180 @@
+import { useState } from "react";
+import { AlertTriangle, Check, ShieldCheck, Terminal, X } from "lucide-react";
+import type { PendingToolApproval } from "../types";
+import { TOOL_LABELS } from "../types";
+
+interface Props {
+  item: PendingToolApproval;
+  onResolve: (
+    requestId: string,
+    decision: "approve" | "approve_session" | "reject",
+    feedback?: string
+  ) => Promise<void>;
+}
+
+export function ApprovalCard({ item, onResolve }: Props) {
+  const [submitting, setSubmitting] = useState(false);
+  const [showReject, setShowReject] = useState(false);
+  const [feedback, setFeedback] = useState("");
+
+  const label = TOOL_LABELS[item.tool] || item.tool;
+
+  if (item.resolved) {
+    const isRejected = item.resolved.decision === "reject";
+    return (
+      <div
+        className={`my-2.5 flex items-center gap-2 rounded-xl border px-3.5 py-2 text-xs ${
+          isRejected
+            ? "border-pink-200/80 bg-pink-50/70 text-pink-700"
+            : "border-indigo-100 bg-white/80 text-slate-600"
+        }`}
+      >
+        {isRejected ? (
+          <X className="h-3.5 w-3.5 text-pink-500" />
+        ) : (
+          <Check className="h-3.5 w-3.5 text-teal-500" />
+        )}
+        <span className="font-medium">
+          {isRejected
+            ? `已跳过 · ${label}`
+            : item.resolved.decision === "approve_session"
+              ? `本会话自动允许 · ${label}`
+              : `已批准执行 · ${label}`}
+        </span>
+        {item.resolved.feedback && (
+          <span className="truncate text-slate-500">（{item.resolved.feedback}）</span>
+        )}
+      </div>
+    );
+  }
+
+  const submit = async (decision: "approve" | "approve_session" | "reject") => {
+    setSubmitting(true);
+    try {
+      await onResolve(item.request_id, decision, feedback.trim());
+    } finally {
+      setSubmitting(false);
+    }
+  };
+
+  const isPython = item.tool === "python_sandbox";
+  const isExport = item.tool === "document_exporter";
+  const isOverwrite = isExport && item.export_exists;
+
+  return (
+    <div
+      className={`my-3 overflow-hidden rounded-2xl border shadow-sm backdrop-blur-md transition ${
+        isOverwrite
+          ? "border-rose-300/90 bg-rose-50/75"
+          : "border-pink-200/90 bg-gradient-to-br from-white/95 via-violet-50/45 to-pink-50/60"
+      }`}
+    >
+      <div className="flex items-center justify-between border-b border-pink-200/50 px-4 py-2.5">
+        <div className="flex items-center gap-2">
+          {isOverwrite ? (
+            <AlertTriangle className="h-4 w-4 text-rose-500" />
+          ) : isPython ? (
+            <Terminal className="h-4 w-4 text-violet-500" />
+          ) : (
+            <ShieldCheck className="h-4 w-4 text-pink-500" />
+          )}
+          <span className="text-xs font-semibold tracking-wide text-slate-800">
+            {isOverwrite ? `覆盖确认 · ${label}` : `步骤审批 · ${label}`}
+          </span>
+          <span className="rounded-full bg-white/80 px-2 py-0.5 font-mono text-[11px] text-violet-600 ring-1 ring-violet-200/70">
+            {item.tool}
+          </span>
+        </div>
+        <span className="text-[11px] text-pink-600/80">等待你的确认</span>
+      </div>
+
+      <div className="px-4 py-3 text-xs">
+        {isPython ? (
+          <div>
+            <div className="mb-2 flex items-center gap-3 text-[11px] text-slate-500">
+              <span>
+                计算目的：<strong className="text-violet-700">{String(item.args.purpose || "statistics")}</strong>
+              </span>
+              <span>超时限制：{String(item.args.timeout_sec || 20)}s</span>
+            </div>
+            <pre className="max-h-56 overflow-auto rounded-xl bg-[#18192b] p-3.5 font-mono text-[12px] leading-relaxed text-slate-100">
+              <code>{String(item.args.code || "").trim()}</code>
+            </pre>
+          </div>
+        ) : isExport ? (
+          <div className="space-y-1.5 text-slate-700">
+            <div>
+              导出格式：<strong className="uppercase text-violet-700">{String(item.args.target_format || "docx")}</strong>
+            </div>
+            <div>
+              目标路径：<code className="rounded bg-white/90 px-1.5 py-0.5 font-mono">{String(item.args.output_path || "")}</code>
+            </div>
+            {isOverwrite && (
+              <p className="mt-2 rounded-lg bg-rose-100/80 px-3 py-1.5 font-medium text-rose-700">
+                目标文件已存在，确认后将覆盖原文档。
+              </p>
+            )}
+          </div>
+        ) : (
+          <pre className="max-h-40 overflow-auto rounded-xl bg-white/80 p-3 font-mono text-[12px] text-slate-700 ring-1 ring-violet-100">
+            {JSON.stringify(item.args, null, 2)}
+          </pre>
+        )}
+
+        {showReject && (
+          <div className="mt-3 flex gap-2">
+            <input
+              type="text"
+              value={feedback}
+              onChange={(e) => setFeedback(e.target.value)}
+              placeholder="告诉 Agent 为什么拒绝或如何调整（选填）…"
+              className="flex-1 rounded-xl border border-pink-200 bg-white px-3 py-1.5 text-xs text-slate-800 outline-none focus:border-violet-400"
+            />
+            <button
+              type="button"
+              disabled={submitting}
+              onClick={() => submit("reject")}
+              className="rounded-xl bg-rose-500 px-3.5 py-1.5 text-xs font-medium text-white transition hover:bg-rose-600 disabled:opacity-50"
+            >
+              确认拒绝
+            </button>
+          </div>
+        )}
+
+        <div className="mt-3.5 flex flex-wrap items-center gap-2">
+          <button
+            type="button"
+            disabled={submitting}
+            onClick={() => submit("approve")}
+            className={`inline-flex items-center gap-1.5 rounded-xl px-4 py-1.5 text-xs font-semibold text-white shadow-sm transition hover:opacity-95 disabled:opacity-50 ${
+              isOverwrite ? "bg-rose-500 hover:bg-rose-600" : "brand-gradient-bg"
+            }`}
+          >
+            <Check className="h-3.5 w-3.5" />
+            {isOverwrite ? "确认覆盖导出" : "批准执行"}
+          </button>
+
+          {!isOverwrite && (
+            <button
+              type="button"
+              disabled={submitting}
+              onClick={() => submit("approve_session")}
+              className="rounded-xl border border-violet-200/90 bg-white/90 px-3.5 py-1.5 text-xs font-medium text-violet-700 transition hover:bg-violet-50 disabled:opacity-50"
+            >
+              本会话始终允许
+            </button>
+          )}
+
+          <button
+            type="button"
+            disabled={submitting}
+            onClick={() => (showReject ? submit("reject") : setShowReject(true))}
+            className="rounded-xl border border-pink-200/80 bg-white/80 px-3.5 py-1.5 text-xs font-medium text-slate-600 transition hover:border-pink-300 hover:text-pink-700 disabled:opacity-50"
+          >
+            拒绝并反馈
+          </button>
+        </div>
+      </div>
+    </div>
+  );
+}

@@ -1,0 +1,167 @@
+@import "tailwindcss";
+@import "katex/dist/katex.min.css";
+
+/* === Blue · Violet · Pink · Pearl White Minimalist Luxury Design System === */
+:root {
+  --bg-pearl: #faf9ff;
+  --surface-glass: rgba(255, 255, 255, 0.82);
+  --surface-elevated: rgba(255, 255, 255, 0.94);
+  --border-hairline: rgba(138, 130, 212, 0.16);
+  --border-focus: rgba(139, 124, 246, 0.45);
+  --ink-primary: #1e2139;
+  --ink-secondary: #5a6082;
+  --ink-muted: #8c92b0;
+  --accent-blue: #5b8def;
+  --accent-violet: #8b7cf6;
+  --accent-pink: #ec8ab8;
+  --accent-rose: #e35d86;
+  --brand-gradient: linear-gradient(135deg, #5b8def 0%, #8b7cf6 52%, #ec8ab8 100%);
+  --aurora-bg:
+    radial-gradient(65% 55% at 8% 6%, rgba(91, 141, 239, 0.13) 0%, transparent 62%),
+    radial-gradient(55% 50% at 92% 10%, rgba(236, 138, 184, 0.14) 0%, transparent 60%),
+    radial-gradient(60% 50% at 52% 96%, rgba(139, 124, 246, 0.11) 0%, transparent 65%),
+    #faf9ff;
+}
+
+html,
+body,
+#root {
+  height: 100%;
+  margin: 0;
+  background: var(--aurora-bg);
+  color: var(--ink-primary);
+  font-family: "Inter", "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei", system-ui, -apple-system, sans-serif;
+}
+
+.aurora-canvas {
+  background: var(--aurora-bg);
+}
+
+.glass-panel {
+  background: var(--surface-glass);
+  backdrop-filter: blur(20px);
+  -webkit-backdrop-filter: blur(20px);
+  border: 1px solid var(--border-hairline);
+  box-shadow: 0 10px 34px -16px rgba(91, 108, 210, 0.14);
+}
+
+.glass-card {
+  background: var(--surface-elevated);
+  backdrop-filter: blur(14px);
+  -webkit-backdrop-filter: blur(14px);
+  border: 1px solid var(--border-hairline);
+  box-shadow: 0 8px 26px -14px rgba(105, 96, 200, 0.14);
+}
+
+.brand-gradient-bg {
+  background: var(--brand-gradient);
+}
+
+.brand-gradient-text {
+  background: var(--brand-gradient);
+  -webkit-background-clip: text;
+  background-clip: text;
+  color: transparent;
+}
+
+/* Custom whisper-thin scrollbars */
+::-webkit-scrollbar {
+  width: 6px;
+  height: 6px;
+}
+::-webkit-scrollbar-track {
+  background: transparent;
+}
+::-webkit-scrollbar-thumb {
+  background: rgba(139, 124, 246, 0.22);
+  border-radius: 9999px;
+}
+::-webkit-scrollbar-thumb:hover {
+  background: rgba(139, 124, 246, 0.38);
+}
+
+/* Editorial Academic Markdown Prose */
+.prose-editorial {
+  font-size: 0.94rem;
+  line-height: 1.78;
+  color: var(--ink-primary);
+}
+.prose-editorial h1 {
+  font-size: 1.35rem;
+  font-weight: 700;
+  margin: 1.15rem 0 0.6rem;
+  letter-spacing: -0.015em;
+  color: #181a30;
+}
+.prose-editorial h2 {
+  font-size: 1.12rem;
+  font-weight: 650;
+  margin: 1.1rem 0 0.5rem;
+  color: #5b4fd8;
+}
+.prose-editorial h3 {
+  font-size: 1rem;
+  font-weight: 650;
+  margin: 0.9rem 0 0.4rem;
+  color: #3865c7;
+}
+.prose-editorial p {
+  margin: 0.55rem 0;
+}
+.prose-editorial ul,
+.prose-editorial ol {
+  margin: 0.5rem 0 0.7rem;
+  padding-left: 1.4rem;
+}
+.prose-editorial ul {
+  list-style-type: disc;
+}
+.prose-editorial ol {
+  list-style-type: decimal;
+}
+.prose-editorial li {
+  margin: 0.24rem 0;
+}
+.prose-editorial li::marker {
+  color: #8b7cf6;
+}
+.prose-editorial blockquote {
+  margin: 0.75rem 0;
+  padding: 0.55rem 0.95rem;
+  border-left: 3px solid #b997ff;
+  background: rgba(139, 124, 246, 0.06);
+  border-radius: 0 0.6rem 0.6rem 0;
+  color: var(--ink-secondary);
+}
+.prose-editorial code:not(pre code) {
+  font-family: "JetBrains Mono", "Cascadia Code", Consolas, monospace;
+  font-size: 0.84em;
+  padding: 0.14rem 0.42rem;
+  border-radius: 0.4rem;
+  background: rgba(236, 138, 184, 0.13);
+  color: #a6376b;
+}
+.prose-editorial table {
+  width: 100%;
+  border-collapse: collapse;
+  margin: 0.85rem 0;
+  font-size: 0.87rem;
+  border-top: 2px solid #2b2f52;
+  border-bottom: 2px solid #2b2f52;
+}
+.prose-editorial th {
+  text-align: left;
+  font-weight: 600;
+  padding: 0.5rem 0.7rem;
+  border-bottom: 1px solid rgba(43, 47, 82, 0.35);
+  background: rgba(139, 124, 246, 0.05);
+}
+.prose-editorial td {
+  padding: 0.46rem 0.7rem;
+  border-bottom: 1px solid rgba(139, 124, 246, 0.12);
+}
+.prose-editorial hr {
+  border: none;
+  border-top: 1px solid var(--border-hairline);
+  margin: 1rem 0;
+}

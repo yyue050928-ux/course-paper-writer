@@ -1,0 +1,342 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "CoursePaperWriter Tool Definitions",
+  "description": "Framework-agnostic tool schemas compatible with OpenAI/Gemini Function Calling and MCP Tool inputSchema.",
+  "version": "1.0.0",
+  "tools": [
+    {
+      "name": "load_skill",
+      "description": "按需加载指定本科课程写作场景的专项规范（Skill Prompt），在路由识别出任务类型后调用，以保持主上下文精简。",
+      "parameters": {
+        "type": "object",
+        "properties": {
+          "skill_name": {
+            "type": "string",
+            "enum": [
+              "term_paper",
+              "lab_report",
+              "course_design",
+              "polish_and_defense"
+            ],
+            "description": "目标场景技能标识：term_paper（结课论文）、lab_report（实验报告）、course_design（课程设计）、polish_and_defense（润色审校与答辩）。"
+          }
+        },
+        "required": ["skill_name"],
+        "additionalProperties": false
+      }
+    },
+    {
+      "name": "update_session_state",
+      "description": "更新跨轮次长文档全局一致性账本（题目、所处阶段、评分采分点、确认的大纲进度、统一变量符号表、图/表/公式编号及未解决占位符），确保多轮长文前后零冲突。",
+      "parameters": {
+        "type": "object",
+        "properties": {
+          "stage": {
+            "type": "string",
+            "enum": ["intake", "grounding", "outline_review", "drafting", "auditing", "delivered"],
+            "description": "更新当前工作流阶段。"
+          },
+          "project_meta": {
+            "type": "object",
+            "properties": {
+              "course_name": { "type": "string" },
+              "major": { "type": "string" },
+              "title": { "type": "string" },
+              "target_word_count": { "type": "integer", "minimum": 100 },
+              "citation_style": { "type": "string", "enum": ["gbt7714", "apa", "ieee"] },
+              "output_format": { "type": "string", "enum": ["markdown", "latex", "docx"] },
+              "language": { "type": "string", "enum": ["zh-CN", "en-US"] }
+            },
+            "additionalProperties": false
+          },
+          "rubric_items": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "properties": {
+                "criterion": { "type": "string" },
+                "weight": { "type": "string" },
+                "covered": { "type": "boolean" }
+              },
+              "required": ["criterion"]
+            }
+          },
+          "outline_sections": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "properties": {
+                "section_id": { "type": "string" },
+                "title": { "type": "string" },
+                "target_words": { "type": "integer" },
+                "status": { "type": "string", "enum": ["pending", "in_progress", "completed", "revised"] },
+                "summary": { "type": "string" }
+              },
+              "required": ["section_id", "title"]
+            }
+          },
+          "symbol_table": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "properties": {
+                "symbol": { "type": "string" },
+                "meaning": { "type": "string" },
+                "unit": { "type": "string" }
+              },
+              "required": ["symbol", "meaning"]
+            }
+          },
+          "figure_table_registry": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "properties": {
+                "kind": { "type": "string", "enum": ["figure", "table", "equation"] },
+                "number": { "type": "string" },
+                "caption": { "type": "string" },
+                "section_id": { "type": "string" }
+              },
+              "required": ["kind", "number", "caption"]
+            }
+          },
+          "placeholders": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "properties": {
+                "placeholder_id": { "type": "string" },
+                "section_id": { "type": "string" },
+                "description": { "type": "string" },
+                "resolved": { "type": "boolean" }
+              },
+              "required": ["placeholder_id", "description"]
+            }
+          }
+        },
+        "additionalProperties": false
+      }
+    },
+    {
+      "name": "file_parser",
+      "description": "解析用户上传的课程课件（PPTX/PDF）、电子教材、实验指导书、课设任务书、评分细则、原始数据表（CSV/XLSX）及项目代码。大文档建议先以 outline 模式读取目录，再按页码/行号局部精读。",
+      "parameters": {
+        "type": "object",
+        "properties": {
+          "file_path": {
+            "type": "string",
+            "description": "上传文件在工作区或沙箱中的路径或文件 ID。"
+          },
+          "mode": {
+            "type": "string",
+            "enum": ["outline", "full", "page_range", "table_extract"],
+            "default": "outline",
+            "description": "解析模式：outline 提取目录与摘要；full 全文解析（适合小文件/源码）；page_range 按页读取；table_extract 仅提取表格/CSV数据。"
+          },
+          "start_page": {
+            "type": "integer",
+            "minimum": 1,
+            "description": "当 mode 为 page_range 时的起始页码（1-based）。"
+          },
+          "end_page": {
+            "type": "integer",
+            "minimum": 1,
+            "description": "当 mode 为 page_range 时的结束页码（1-based，含）。"
+          }
+        },
+        "required": ["file_path"],
+        "additionalProperties": false
+      }
+    },
+    {
+      "name": "academic_search",
+      "description": "在主流学术数据库检索真实学术论文并返回标准化元数据（作者、年份、标题、期刊/会议、卷期页码、DOI、摘要），或按 DOI/标题对已有引文执行真实性核验。",
+      "parameters": {
+        "type": "object",
+        "properties": {
+          "query": {
+            "type": "string",
+            "description": "学术检索关键词（支持中英文主题词、布尔组合或精确论文标题）。"
+          },
+          "sources": {
+            "type": "array",
+            "items": {
+              "type": "string",
+              "enum": [
+                "semantic_scholar",
+                "crossref",
+                "openalex",
+                "arxiv",
+                "cnki"
+              ]
+            },
+            "default": ["openalex", "semantic_scholar", "crossref"],
+            "description": "目标学术数据源列表。"
+          },
+          "year_from": {
+            "type": "integer",
+            "minimum": 1900,
+            "description": "起始发表年份过滤（例如近 5 年文献可设为 2021）。"
+          },
+          "year_to": {
+            "type": "integer",
+            "minimum": 1900,
+            "description": "截止发表年份过滤。"
+          },
+          "limit": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 20,
+            "default": 8,
+            "description": "返回文献条数上限。"
+          },
+          "verify_doi": {
+            "type": "string",
+            "description": "可选：提供精确 DOI 以直接核验单篇文献的权威元数据。"
+          }
+        },
+        "required": ["query"],
+        "additionalProperties": false
+      }
+    },
+    {
+      "name": "web_search",
+      "description": "检索公开的国家/行业标准（如 GB/T 7714）、官方技术文档、元器件数据手册、开源库 API 或权威公开统计报告。不可替代学术数据库用于核心论文文献综述。",
+      "parameters": {
+        "type": "object",
+        "properties": {
+          "query": {
+            "type": "string",
+            "description": "检索关键词。"
+          },
+          "category": {
+            "type": "string",
+            "enum": ["standard", "tech_docs", "datasheet", "public_data", "general"],
+            "default": "general",
+            "description": "检索意图分类，便于后端做域名加权或过滤。"
+          },
+          "max_results": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 10,
+            "default": 5,
+            "description": "返回结果数量上限。"
+          }
+        },
+        "required": ["query"],
+        "additionalProperties": false
+      }
+    },
+    {
+      "name": "python_sandbox",
+      "description": "在隔离沙箱中执行 Python 代码，完成实验数据统计分析、不确定度与误差传递计算、回归拟合、科研图表绘制（Matplotlib/Seaborn）以及课程设计算法正确性验证。",
+      "parameters": {
+        "type": "object",
+        "properties": {
+          "code": {
+            "type": "string",
+            "description": "待执行的完整 Python 3 脚本，需打印关键数值结果或保存图表到指定输出路径。"
+          },
+          "purpose": {
+            "type": "string",
+            "enum": [
+              "statistics",
+              "uncertainty",
+              "curve_fitting",
+              "plotting",
+              "algorithm_check"
+            ],
+            "description": "本次执行的计算目的，用于日志审计与结果归档。"
+          },
+          "input_files": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "default": [],
+            "description": "需挂载至沙箱只读目录的数据文件（如 CSV/XLSX）路径列表。"
+          },
+          "timeout_sec": {
+            "type": "integer",
+            "minimum": 5,
+            "maximum": 60,
+            "default": 20,
+            "description": "执行超时时间（秒）。"
+          }
+        },
+        "required": ["code", "purpose"],
+        "additionalProperties": false
+      }
+    },
+    {
+      "name": "confirm_step",
+      "description": "在关键协作里程碑（如确定选题方向、确认大纲后再动笔、确认进入下一章、确认最终导出方案）向用户弹出交互式步骤确认卡片，展示要点与可选操作并等待用户拍板或提出修改意见。",
+      "parameters": {
+        "type": "object",
+        "properties": {
+          "step_title": {
+            "type": "string",
+            "description": "简洁的步骤确认标题，例如：确认《操作系统》结课论文大纲。"
+          },
+          "summary": {
+            "type": "string",
+            "description": "待用户确认的核心要点、大纲摘要或下一步计划（支持 Markdown）。"
+          },
+          "options": {
+            "type": "array",
+            "items": { "type": "string" },
+            "minItems": 2,
+            "maxItems": 5,
+            "description": "供用户快速选择的 2-5 个选项，第 1 项通常为推荐的推进操作。"
+          },
+          "allow_custom_input": {
+            "type": "boolean",
+            "default": true,
+            "description": "是否允许用户输入自定义修改意见。"
+          }
+        },
+        "required": ["step_title", "summary", "options"],
+        "additionalProperties": false
+      }
+    },
+    {
+      "name": "document_exporter",
+      "description": "将全文定稿的 Markdown 导出为排版规范的 Word（.docx）、LaTeX（.tex）或 PDF 文件。仅在定稿阶段调用；若目标路径已存在文件，必须先向用户确认并显式传入 overwrite_confirmed=true。",
+      "parameters": {
+        "type": "object",
+        "properties": {
+          "source_markdown": {
+            "type": "string",
+            "description": "待导出的完整 Markdown 正文（或工作区中的源 .md 文件路径）。"
+          },
+          "target_format": {
+            "type": "string",
+            "enum": ["docx", "tex", "pdf"],
+            "description": "导出目标文件格式。"
+          },
+          "output_path": {
+            "type": "string",
+            "description": "导出文件保存路径。"
+          },
+          "template_path": {
+            "type": "string",
+            "description": "可选：学校或课程指定的 Word 参考样式模板（.docx）或 LaTeX 模板路径。"
+          },
+          "citation_style": {
+            "type": "string",
+            "enum": ["gbt7714", "apa", "ieee"],
+            "default": "gbt7714",
+            "description": "参考文献排版样式。"
+          },
+          "overwrite_confirmed": {
+            "type": "boolean",
+            "default": false,
+            "description": "安全防误覆盖标志：仅在用户已明确同意覆盖已有文件时才可设为 true。"
+          }
+        },
+        "required": ["source_markdown", "target_format", "output_path"],
+        "additionalProperties": false
+      }
+    }
+  ]
+}

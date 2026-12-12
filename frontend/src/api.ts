@@ -1,0 +1,294 @@
+import type {
+  ApprovalMode,
+  ArtifactItem,
+  AuthUser,
+  HealthInfo,
+  ModelSettingsInfo,
+  QuotaStatus,
+  SaveModelSettingsPayload,
+  ScenarioType,
+  SessionListItem,
+  SessionState,
+  UploadedFileItem,
+} from "./types";
+
+const TOKEN_KEY = "cpw_jwt_token";
+
+export function getStoredToken(): string {
+  return localStorage.getItem(TOKEN_KEY) || "";
+}
+
+export function setStoredToken(token: string): void {
+  if (token) {
+    localStorage.setItem(TOKEN_KEY, token);
+  } else {
+    localStorage.removeItem(TOKEN_KEY);
+  }
+}
+
+async function apiFetch<T>(path: string, init: RequestInit = {}): Promise<T> {
+  const token = getStoredToken();
+  const headers = new Headers(init.headers || {});
+  if (token) {
+    headers.set("Authorization", `Bearer ${token}`);
+  }
+  if (!(init.body instanceof FormData) && !headers.has("Content-Type") && init.body) {
+    headers.set("Content-Type", "application/json");
+  }
+  const resp = await fetch(path, { ...init, headers });
+  if (!resp.ok) {
+    let detail = `请求失败 (${resp.status})`;
+    try {
+      const data = await resp.json();
+      if (data?.detail) detail = String(data.detail);
+    } catch {
+      // ignore non-json error body
+    }
+    throw new Error(detail);
+  }
+  return resp.json() as Promise<T>;
+}
+
+export const api = {
+  health: () => apiFetch<HealthInfo>("/api/health"),
+
+  register: (payload: { username: string; password: string; student_id?: string; email?: string }) =>
+    apiFetch<{ token: string; user: AuthUser; quota: QuotaStatus }>("/api/auth/register", {
+      method: "POST",
+      body: JSON.stringify(payload),
+    }),
+
+  login: (payload: { username: string; password: string }) =>
+    apiFetch<{ token: string; user: AuthUser; quota: QuotaStatus }>("/api/auth/login", {
+      method: "POST",
+      body: JSON.stringify(payload),
+    }),
+
+  demoLogin: () =>
+    apiFetch<{ token: string; user: AuthUser; quota: QuotaStatus }>("/api/auth/demo", {
+      method: "POST",
+    }),
+
+  desktopLogin: () =>
+    apiFetch<{ token: string; user: AuthUser; quota: QuotaStatus }>("/api/auth/desktop", {
+      method: "POST",
+    }),
+
+  me: () => apiFetch<{ user: AuthUser; quota: QuotaStatus }>("/api/auth/me"),
+
+  getSettings: () => apiFetch<ModelSettingsInfo>("/api/settings"),
+
+  saveSettings: (payload: SaveModelSettingsPayload) =>
+    apiFetch<ModelSettingsInfo>("/api/settings", {
+      method: "PUT",
+      body: JSON.stringify(payload),
+    }),
+
+  testSettings: (payload: { llm_api_key?: string; llm_base_url?: string; llm_model?: string }) =>
+    apiFetch<{ ok: boolean; message: string }>("/api/settings/test", {
+      method: "POST",
+      body: JSON.stringify(payload),
+    }),
+
+  listSessions: () => apiFetch<{ sessions: SessionListItem[] }>("/api/sessions"),
+
+  createSession: (payload?: { course_name?: string; scenario?: ScenarioType | null }) =>
+    apiFetch<{ session_id: string; state: SessionState; approval_mode: ApprovalMode }>("/api/sessions", {
+      method: "POST",
+      body: JSON.stringify(payload || {}),
+    }),
+
+  getSession: (sessionId: string) =>
+    apiFetch<{
+      state: SessionState;
+      messages: Array<{ id: string; role: "user" | "assistant"; content: string }>;
+      files: UploadedFileItem[];
+      artifacts: ArtifactItem[];
+      approval_mode: ApprovalMode;
+    }>(`/api/sessions/${sessionId}`),
+
+  deleteSession: (sessionId: string) =>
+    apiFetch<{ ok: boolean }>(`/api/sessions/${sessionId}`, { method: "DELETE" }),
+
+  setApprovalMode: (sessionId: string, mode: ApprovalMode) =>
+    apiFetch<{ ok: boolean; approval_mode: ApprovalMode }>(`/api/sessions/${sessionId}/mode`, {
+      method: "PATCH",
+      body: JSON.stringify({ mode }),
+    }),
+
+  uploadFile: (sessionId: string, file: File) => {
+    const form = new FormData();
+    form.append("file", file);
+    return apiFetch<{ ok: boolean; name: string; size: number }>(`/api/sessions/${sessionId}/files`, {
+      method: "POST",
+      body: form,
+    });
+  },
+
+  resolveApproval: (
+    requestId: string,
+    payload: {
+      decision?: "approve" | "approve_session" | "reject";
+      feedback?: string;
+      confirmed?: boolean;
+      selected_option?: string;
+      user_comment?: string;
+    }
+  ) =>
+    apiFetch<{ ok: boolean }>(`/api/approvals/${requestId}`, {
+      method: "POST",
+      body: JSON.stringify(payload),
+    }),
+
+  artifactUrl: (relativeUrl: string) => {
+    const token = getStoredToken();
+    const sep = relativeUrl.includes("?") ? "&" : "?";
+    return token ? `${relativeUrl}${sep}token=${encodeURIComponent(token)}` : relativeUrl;
+  },
+};
+
+export interface StreamHandlers {
+  onMeta?: (data: { session_id: string; demo_mode: boolean; quota: QuotaStatus }) => void;
+  onToken?: (text: string) => void;
+  onToolApproveRequest?: (data: {
+    request_id: string;
+    tool: string;
+    args: Record<string, unknown>;
+    export_exists: boolean;
+  }) => void;
+  onConfirmStepRequest?: (data: {
+    request_id: string;
+    step_title: string;
+    summary: string;
+    options: string[];
+    allow_custom_input: boolean;
+  }) => void;
+  onToolStart?: (data: { tool: string; args: Record<string, unknown> }) => void;
+  onToolEnd?: (data: { tool: string; result: Record<string, unknown> }) => void;
+  onStateUpdate?: (data: { state: SessionState; artifacts: ArtifactItem[] }) => void;
+  onDone?: (data: {
+    reply: string;
+    state: SessionState;
+    artifacts: ArtifactItem[];
+    quota: QuotaStatus;
+  }) => void;
+  onError?: (message: string) => void;
+}
+
+export async function streamChat(
+  sessionId: string,
+  payload: { message: string; demo_mode: boolean },
+  handlers: StreamHandlers,
+  signal?: AbortSignal
+): Promise<void> {
+  const token = getStoredToken();
+  const resp = await fetch(`/api/sessions/${sessionId}/chat`, {
+    method: "POST",
+    headers: {
+      "Content-Type": "application/json",
+      ...(token ? { Authorization: `Bearer ${token}` } : {}),
+    },
+    body: JSON.stringify(payload),
+    signal,
+  });
+
+  if (!resp.ok || !resp.body) {
+    let detail = `对话请求失败 (${resp.status})`;
+    try {
+      const err = await resp.json();
+      if (err?.detail) detail = String(err.detail);
+    } catch {
+      // ignore
+    }
+    throw new Error(detail);
+  }
+
+  const reader = resp.body.getReader();
+  const decoder = new TextDecoder("utf-8");
+  let buffer = "";
+
+  const dispatchBlock = (block: string) => {
+    let eventName = "message";
+    const dataLines: string[] = [];
+    for (const line of block.split(/\r?\n/)) {
+      if (line.startsWith("event:")) {
+        eventName = line.slice(6).trim();
+      } else if (line.startsWith("data:")) {
+        dataLines.push(line.slice(5).trim());
+      }
+    }
+    if (!dataLines.length) return;
+    let parsed: Record<string, unknown>;
+    try {
+      parsed = JSON.parse(dataLines.join("\n"));
+    } catch {
+      return;
+    }
+
+    switch (eventName) {
+      case "meta":
+        handlers.onMeta?.(parsed as unknown as { session_id: string; demo_mode: boolean; quota: QuotaStatus });
+        break;
+      case "token":
+        handlers.onToken?.(String(parsed.text || ""));
+        break;
+      case "tool_approve_request":
+        handlers.onToolApproveRequest?.(
+          parsed as unknown as {
+            request_id: string;
+            tool: string;
+            args: Record<string, unknown>;
+            export_exists: boolean;
+          }
+        );
+        break;
+      case "confirm_step_request":
+        handlers.onConfirmStepRequest?.(
+          parsed as unknown as {
+            request_id: string;
+            step_title: string;
+            summary: string;
+            options: string[];
+            allow_custom_input: boolean;
+          }
+        );
+        break;
+      case "tool_start":
+        handlers.onToolStart?.(parsed as unknown as { tool: string; args: Record<string, unknown> });
+        break;
+      case "tool_end":
+        handlers.onToolEnd?.(parsed as unknown as { tool: string; result: Record<string, unknown> });
+        break;
+      case "state_update":
+        handlers.onStateUpdate?.(parsed as unknown as { state: SessionState; artifacts: ArtifactItem[] });
+        break;
+      case "done":
+        handlers.onDone?.(
+          parsed as unknown as {
+            reply: string;
+            state: SessionState;
+            artifacts: ArtifactItem[];
+            quota: QuotaStatus;
+          }
+        );
+        break;
+      case "error":
+        handlers.onError?.(String(parsed.message || "未知错误"));
+        break;
+    }
+  };
+
+  while (true) {
+    const { done, value } = await reader.read();
+    if (done) break;
+    buffer += decoder.decode(value, { stream: true });
+    const parts = buffer.split(/\r?\n\r?\n/);
+    buffer = parts.pop() || "";
+    for (const part of parts) {
+      if (part.trim()) dispatchBlock(part);
+    }
+  }
+  if (buffer.trim()) {
+    dispatchBlock(buffer);
+  }
+}

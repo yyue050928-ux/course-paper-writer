@@ -1,0 +1,708 @@
+"""Production FastAPI backend with JWT auth, quota/rate-limit, SSE streaming & interactive approvals."""
+
+from __future__ import annotations
+
+import asyncio
+import json
+import re
+import shutil
+from collections.abc import AsyncIterator
+from dataclasses import replace
+from pathlib import Path
+from typing import Any, Literal
+
+from fastapi import Depends, FastAPI, File, Header, HTTPException, Query, UploadFile, status
+from fastapi.middleware.cors import CORSMiddleware
+from fastapi.responses import FileResponse, StreamingResponse
+from fastapi.staticfiles import StaticFiles
+from pydantic import BaseModel, Field
+
+from course_paper_writer.agent import CourseworkAgent
+from course_paper_writer.approval import ApprovalDecision, ApprovalMode, ApprovalPolicy
+from course_paper_writer.auth import (
+    AuthError,
+    AuthStore,
+    QuotaExceededError,
+    RateLimitError,
+    UserModelSettings,
+    UserRecord,
+    create_jwt,
+    decode_jwt,
+    mask_secret,
+)
+from course_paper_writer.cli import _build_offline_demo_client
+from course_paper_writer.config import Settings
+from course_paper_writer.server.broker import ApprovalRegistry
+from course_paper_writer.state import SQLiteSessionStore
+
+MAX_UPLOAD_BYTES = 15 * 1024 * 1024  # 15 MB per file
+_SAFE_FILENAME_RE = re.compile(r"[^a-zA-Z0-9._\u4e00-\u9fa5-]")
+
+
+class RegisterBody(BaseModel):
+    username: str = Field(min_length=2, max_length=32)
+    password: str = Field(min_length=6, max_length=128)
+    student_id: str = Field(default="", max_length=32)
+    email: str = Field(default="", max_length=120)
+
+
+class LoginBody(BaseModel):
+    username: str
+    password: str
+
+
+class CreateSessionBody(BaseModel):
+    course_name: str = ""
+    scenario: Literal["term_paper", "lab_report", "course_design", "polish_and_defense"] | None = None
+
+
+class ChatBody(BaseModel):
+    message: str = Field(min_length=1, max_length=20_000)
+    demo_mode: bool = False
+
+
+class ApprovalBody(BaseModel):
+    # For tool_approve
+    decision: Literal["approve", "approve_session", "reject"] | None = None
+    feedback: str = ""
+    # For confirm_step
+    confirmed: bool | None = None
+    selected_option: str = ""
+    user_comment: str = ""
+
+
+class ModeBody(BaseModel):
+    mode: ApprovalMode
+
+
+class ModelSettingsBody(BaseModel):
+    llm_api_key: str | None = Field(default=None, max_length=512)
+    clear_llm_api_key: bool = False
+    llm_base_url: str | None = Field(default=None, max_length=512)
+    llm_model: str | None = Field(default=None, max_length=128)
+    llm_temperature: float | None = Field(default=None, ge=0.0, le=1.5)
+    web_search_provider: Literal["", "tavily", "bocha"] | None = None
+    web_search_api_key: str | None = Field(default=None, max_length=512)
+    clear_web_search_api_key: bool = False
+    academic_contact_email: str | None = Field(default=None, max_length=128)
+
+
+class TestConnectionBody(BaseModel):
+    llm_api_key: str | None = Field(default=None, max_length=512)
+    llm_base_url: str | None = Field(default=None, max_length=512)
+    llm_model: str | None = Field(default=None, max_length=128)
+
+
+def _sse_pack(event: str, data: dict[str, Any]) -> str:
+    return f"event: {event}\ndata: {json.dumps(data, ensure_ascii=False)}\n\n"
+
+
+def _sanitize_filename(name: str) -> str:
+    base = Path(name).name.strip()
+    cleaned = _SAFE_FILENAME_RE.sub("_", base)
+    return cleaned or "uploaded_file"
+
+
+def _list_session_artifacts(settings: Settings, session_id: str) -> list[dict[str, Any]]:
+    items: list[dict[str, Any]] = []
+    for kind, root in (("sandbox", settings.sandbox_dir / session_id), ("exports", settings.exports_dir / session_id)):
+        if not root.is_dir():
+            continue
+        for p in sorted(root.iterdir()):
+            if not p.is_file() or p.name.startswith("_run_"):
+                continue
+            items.append(
+                {
+                    "kind": kind,
+                    "name": p.name,
+                    "size": p.stat().st_size,
+                    "is_image": p.suffix.lower() in {".png", ".jpg", ".jpeg", ".webp", ".svg"},
+                    "url": f"/api/sessions/{session_id}/artifacts/{kind}/{p.name}",
+                }
+            )
+    return items
+
+
+def _serialize_chat_messages(raw_messages: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """Convert stored OpenAI history into clean UI timeline entries."""
+    out: list[dict[str, Any]] = []
+    for idx, m in enumerate(raw_messages):
+        role = m.get("role")
+        content = m.get("content") or ""
+        if role == "user":
+            out.append({"id": f"m_{idx}", "role": "user", "content": content})
+        elif role == "assistant" and content:
+            out.append({"id": f"m_{idx}", "role": "assistant", "content": content})
+    return out
+
+
+def create_app(
+    settings: Settings | None = None,
+    *,
+    llm_client_factory: Any | None = None,
+) -> FastAPI:
+    cfg = settings or Settings.from_env()
+    cfg.ensure_dirs()
+
+    auth_store = AuthStore(
+        cfg.db_path,
+        default_daily_quota=cfg.daily_turn_quota,
+        per_minute_limit=cfg.rate_limit_per_minute,
+    )
+    session_store = SQLiteSessionStore(cfg.db_path)
+    approvals = ApprovalRegistry()
+    session_policies: dict[str, ApprovalPolicy] = {}
+
+    def get_policy(session_id: str) -> ApprovalPolicy:
+        if session_id not in session_policies:
+            session_policies[session_id] = ApprovalPolicy(mode="confirm")
+        return session_policies[session_id]
+
+    def resolve_user_cfg(user: UserRecord) -> tuple[Settings, UserModelSettings]:
+        u_cfg = auth_store.get_user_settings(user.user_id)
+        if not (cfg.allow_user_api_keys or cfg.desktop_mode):
+            return cfg, UserModelSettings()
+        effective = replace(
+            cfg,
+            llm_api_key=u_cfg.llm_api_key or cfg.llm_api_key,
+            llm_base_url=u_cfg.llm_base_url or cfg.llm_base_url,
+            llm_model=u_cfg.llm_model or cfg.llm_model,
+            llm_temperature=u_cfg.llm_temperature if u_cfg.llm_temperature is not None else cfg.llm_temperature,
+            web_search_provider=u_cfg.web_search_provider or cfg.web_search_provider,
+            web_search_api_key=u_cfg.web_search_api_key or cfg.web_search_api_key,
+            academic_contact_email=u_cfg.academic_contact_email or cfg.academic_contact_email,
+        )
+        return effective, u_cfg
+
+    def build_agent(session_id: str, *, demo_mode: bool, effective_cfg: Settings) -> CourseworkAgent:
+        policy = get_policy(session_id)
+        if demo_mode:
+            if not cfg.allow_demo_mode:
+                raise HTTPException(status_code=403, detail="当前服务器已关闭演示模式。")
+            client = _build_offline_demo_client()
+        elif llm_client_factory is not None:
+            client = llm_client_factory()
+        else:
+            client = None
+        return CourseworkAgent(settings=effective_cfg, client=client, approval_policy=policy)
+
+    async def get_current_user(
+        authorization: str | None = Header(default=None),
+        token: str | None = Query(default=None),
+    ) -> UserRecord:
+        raw_token = ""
+        if authorization and authorization.lower().startswith("bearer "):
+            raw_token = authorization[7:].strip()
+        elif token:
+            raw_token = token.strip()
+        if not raw_token:
+            raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="请先登录。")
+        try:
+            payload = decode_jwt(raw_token, cfg.jwt_secret)
+        except AuthError as exc:
+            raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail=str(exc)) from exc
+        user = auth_store.get_user(str(payload.get("sub", "")))
+        if user is None:
+            raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="账号不存在或已失效。")
+        return user
+
+    app = FastAPI(title="Course Paper Writer API", version="0.2.0")
+    app.add_middleware(
+        CORSMiddleware,
+        allow_origins=list(cfg.cors_origins),
+        allow_credentials=True,
+        allow_methods=["*"],
+        allow_headers=["*"],
+    )
+
+    @app.get("/api/health")
+    async def health() -> dict[str, Any]:
+        return {
+            "status": "ok",
+            "allow_demo_mode": cfg.allow_demo_mode,
+            "has_llm_key": bool(cfg.llm_api_key),
+            "llm_model": cfg.llm_model,
+            "sandbox_backend": cfg.sandbox_backend,
+            "desktop_mode": cfg.desktop_mode,
+            "allow_user_api_keys": cfg.allow_user_api_keys or cfg.desktop_mode,
+        }
+
+    # === Auth ===
+    @app.post("/api/auth/register")
+    async def register(body: RegisterBody) -> dict[str, Any]:
+        try:
+            user = auth_store.register_user(
+                username=body.username,
+                password=body.password,
+                student_id=body.student_id,
+                email=body.email,
+            )
+        except AuthError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+        jwt_token = create_jwt({"sub": user.user_id, "username": user.username}, cfg.jwt_secret, cfg.jwt_expire_hours)
+        return {
+            "token": jwt_token,
+            "user": user.to_public_dict(),
+            "quota": auth_store.get_quota_status(user).to_dict(),
+        }
+
+    @app.post("/api/auth/login")
+    async def login(body: LoginBody) -> dict[str, Any]:
+        try:
+            user = auth_store.authenticate(body.username, body.password)
+        except AuthError as exc:
+            raise HTTPException(status_code=401, detail=str(exc)) from exc
+        jwt_token = create_jwt({"sub": user.user_id, "username": user.username}, cfg.jwt_secret, cfg.jwt_expire_hours)
+        return {
+            "token": jwt_token,
+            "user": user.to_public_dict(),
+            "quota": auth_store.get_quota_status(user).to_dict(),
+        }
+
+    @app.post("/api/auth/demo")
+    async def demo_login() -> dict[str, Any]:
+        if not cfg.allow_demo_mode:
+            raise HTTPException(status_code=403, detail="当前未开放演示体验账号。")
+        user = auth_store.get_or_create_demo_user()
+        jwt_token = create_jwt({"sub": user.user_id, "username": user.username}, cfg.jwt_secret, cfg.jwt_expire_hours)
+        return {
+            "token": jwt_token,
+            "user": user.to_public_dict(),
+            "quota": auth_store.get_quota_status(user).to_dict(),
+        }
+
+    @app.post("/api/auth/desktop")
+    async def desktop_login() -> dict[str, Any]:
+        if not cfg.desktop_mode:
+            raise HTTPException(status_code=403, detail="仅本地桌面客户端支持自动登录。")
+        user = auth_store.get_or_create_desktop_user()
+        jwt_token = create_jwt({"sub": user.user_id, "username": user.username}, cfg.jwt_secret, cfg.jwt_expire_hours)
+        return {
+            "token": jwt_token,
+            "user": user.to_public_dict(),
+            "quota": auth_store.get_quota_status(user).to_dict(),
+        }
+
+    @app.get("/api/auth/me")
+    async def auth_me(user: UserRecord = Depends(get_current_user)) -> dict[str, Any]:
+        return {
+            "user": user.to_public_dict(),
+            "quota": auth_store.get_quota_status(user).to_dict(),
+        }
+
+    # === User Model Settings (Desktop & BYOK) ===
+    def _serialize_settings(effective: Settings, u_cfg: UserModelSettings) -> dict[str, Any]:
+        return {
+            "allow_edit": cfg.allow_user_api_keys or cfg.desktop_mode,
+            "llm_base_url": effective.llm_base_url,
+            "llm_model": effective.llm_model,
+            "llm_temperature": effective.llm_temperature,
+            "has_user_api_key": bool(u_cfg.llm_api_key),
+            "has_server_api_key": bool(cfg.llm_api_key),
+            "has_effective_api_key": bool(effective.llm_api_key),
+            "llm_api_key_masked": mask_secret(u_cfg.llm_api_key),
+            "web_search_provider": effective.web_search_provider,
+            "has_web_search_key": bool(effective.web_search_api_key),
+            "web_search_api_key_masked": mask_secret(u_cfg.web_search_api_key),
+            "academic_contact_email": effective.academic_contact_email,
+        }
+
+    @app.get("/api/settings")
+    async def get_settings(user: UserRecord = Depends(get_current_user)) -> dict[str, Any]:
+        effective, u_cfg = resolve_user_cfg(user)
+        return _serialize_settings(effective, u_cfg)
+
+    @app.put("/api/settings")
+    async def update_settings(
+        body: ModelSettingsBody,
+        user: UserRecord = Depends(get_current_user),
+    ) -> dict[str, Any]:
+        if not (cfg.allow_user_api_keys or cfg.desktop_mode):
+            raise HTTPException(status_code=403, detail="当前服务器不允许自定义模型配置。")
+        if body.llm_base_url is not None:
+            url_clean = body.llm_base_url.strip()
+            if url_clean and not url_clean.startswith(("http://", "https://")):
+                raise HTTPException(status_code=400, detail="Base URL 必须以 http:// 或 https:// 开头。")
+        auth_store.save_user_settings(
+            user.user_id,
+            llm_api_key=body.llm_api_key,
+            clear_llm_api_key=body.clear_llm_api_key,
+            llm_base_url=body.llm_base_url,
+            llm_model=body.llm_model,
+            llm_temperature=body.llm_temperature,
+            web_search_provider=body.web_search_provider,
+            web_search_api_key=body.web_search_api_key,
+            clear_web_search_api_key=body.clear_web_search_api_key,
+            academic_contact_email=body.academic_contact_email,
+        )
+        effective, u_cfg = resolve_user_cfg(user)
+        return _serialize_settings(effective, u_cfg)
+
+    @app.post("/api/settings/test")
+    async def test_settings_connection(
+        body: TestConnectionBody,
+        user: UserRecord = Depends(get_current_user),
+    ) -> dict[str, Any]:
+        if not (cfg.allow_user_api_keys or cfg.desktop_mode):
+            raise HTTPException(status_code=403, detail="当前服务器不允许测试自定义模型配置。")
+        effective, _ = resolve_user_cfg(user)
+        api_key = (body.llm_api_key or "").strip() or effective.llm_api_key
+        base_url = (body.llm_base_url or "").strip() or effective.llm_base_url
+        model = (body.llm_model or "").strip() or effective.llm_model
+        if not api_key:
+            return {"ok": False, "message": "请先填写 API Key。"}
+        if not base_url.startswith(("http://", "https://")):
+            return {"ok": False, "message": "Base URL 格式不正确，需以 http:// 或 https:// 开头。"}
+        try:
+            import httpx
+            from openai import AsyncOpenAI
+
+            url_lower = base_url.lower()
+            is_local = "://127.0.0.1" in url_lower or "://localhost" in url_lower
+            http_client = httpx.AsyncClient(trust_env=False, timeout=15.0) if is_local else None
+            client = AsyncOpenAI(
+                api_key=api_key,
+                base_url=base_url,
+                timeout=15.0,
+                http_client=http_client,
+            )
+            try:
+                resp = await client.chat.completions.create(
+                    model=model,
+                    messages=[{"role": "user", "content": "Reply with OK"}],
+                    max_tokens=16,
+                )
+            except Exception as first_exc:
+                if "max_tokens" in str(first_exc).lower():
+                    resp = await client.chat.completions.create(
+                        model=model,
+                        messages=[{"role": "user", "content": "Reply with OK"}],
+                    )
+                else:
+                    raise
+            finally:
+                if http_client is not None:
+                    await http_client.aclose()
+            text = (resp.choices[0].message.content or "").strip() if resp.choices else ""
+            return {"ok": True, "message": f"连接成功！模型 `{model}` 响应正常（{text or 'OK'}）。"}
+        except Exception as exc:
+            return {"ok": False, "message": f"连接失败：{exc}"}
+
+    # === Sessions ===
+    @app.get("/api/sessions")
+    async def list_sessions(user: UserRecord = Depends(get_current_user)) -> dict[str, Any]:
+        return {"sessions": session_store.list_sessions(limit=40, user_id=user.user_id)}
+
+    @app.post("/api/sessions")
+    async def create_session(
+        body: CreateSessionBody | None = None,
+        user: UserRecord = Depends(get_current_user),
+    ) -> dict[str, Any]:
+        state = session_store.get_or_create_state(user_id=user.user_id)
+        if body:
+            if body.course_name:
+                state.project_meta.course_name = body.course_name.strip()
+            if body.scenario:
+                state.mark_skill_loaded(body.scenario)
+            session_store.save_state(state, user_id=user.user_id)
+        policy = get_policy(state.session_id)
+        return {
+            "session_id": state.session_id,
+            "state": state.model_dump(),
+            "approval_mode": policy.mode,
+        }
+
+    @app.get("/api/sessions/{session_id}")
+    async def get_session(session_id: str, user: UserRecord = Depends(get_current_user)) -> dict[str, Any]:
+        state = session_store.load_state(session_id, user_id=user.user_id)
+        if state is None:
+            raise HTTPException(status_code=404, detail="会话不存在或无权访问。")
+        upload_dir = cfg.uploads_dir / session_id
+        files = [
+            {"name": p.name, "size": p.stat().st_size}
+            for p in (sorted(upload_dir.iterdir()) if upload_dir.is_dir() else [])
+            if p.is_file()
+        ]
+        return {
+            "state": state.model_dump(),
+            "messages": _serialize_chat_messages(session_store.load_messages(session_id)),
+            "files": files,
+            "artifacts": _list_session_artifacts(cfg, session_id),
+            "approval_mode": get_policy(session_id).mode,
+        }
+
+    @app.delete("/api/sessions/{session_id}")
+    async def delete_session(session_id: str, user: UserRecord = Depends(get_current_user)) -> dict[str, Any]:
+        deleted = session_store.delete_session(session_id, user_id=user.user_id)
+        if not deleted:
+            raise HTTPException(status_code=404, detail="会话不存在或无权删除。")
+        approvals.cancel_session(session_id)
+        session_policies.pop(session_id, None)
+        for root in (cfg.uploads_dir, cfg.sandbox_dir, cfg.exports_dir):
+            target = root / session_id
+            if target.is_dir():
+                shutil.rmtree(target, ignore_errors=True)
+        return {"ok": True}
+
+    @app.patch("/api/sessions/{session_id}/mode")
+    async def update_mode(
+        session_id: str,
+        body: ModeBody,
+        user: UserRecord = Depends(get_current_user),
+    ) -> dict[str, Any]:
+        state = session_store.load_state(session_id, user_id=user.user_id)
+        if state is None:
+            raise HTTPException(status_code=404, detail="会话不存在或无权访问。")
+        policy = get_policy(session_id)
+        policy.set_mode(body.mode)
+        return {"ok": True, "approval_mode": policy.mode}
+
+    # === File Uploads & Artifacts ===
+    @app.post("/api/sessions/{session_id}/files")
+    async def upload_file(
+        session_id: str,
+        file: UploadFile = File(...),
+        user: UserRecord = Depends(get_current_user),
+    ) -> dict[str, Any]:
+        state = session_store.load_state(session_id, user_id=user.user_id)
+        if state is None:
+            raise HTTPException(status_code=404, detail="会话不存在或无权访问。")
+        raw = await file.read()
+        if len(raw) > MAX_UPLOAD_BYTES:
+            raise HTTPException(status_code=413, detail="单个文件大小不能超过 15 MB。")
+        safe_name = _sanitize_filename(file.filename or "document.txt")
+        dest_dir = cfg.uploads_dir / session_id
+        dest_dir.mkdir(parents=True, exist_ok=True)
+        dest = dest_dir / safe_name
+        dest.write_bytes(raw)
+        return {"ok": True, "name": safe_name, "size": len(raw)}
+
+    @app.get("/api/sessions/{session_id}/artifacts/{kind}/{filename}")
+    async def download_artifact(
+        session_id: str,
+        kind: Literal["sandbox", "exports"],
+        filename: str,
+        user: UserRecord = Depends(get_current_user),
+    ) -> FileResponse:
+        state = session_store.load_state(session_id, user_id=user.user_id)
+        if state is None:
+            raise HTTPException(status_code=404, detail="无权下载该会话产物。")
+        base_dir = (cfg.sandbox_dir if kind == "sandbox" else cfg.exports_dir) / session_id
+        safe = Path(filename).name
+        target = (base_dir / safe).resolve()
+        try:
+            target.relative_to(base_dir.resolve())
+        except ValueError as exc:
+            raise HTTPException(status_code=403, detail="非法文件路径。") from exc
+        if not target.is_file():
+            raise HTTPException(status_code=404, detail="产物文件不存在。")
+        return FileResponse(path=str(target), filename=safe)
+
+    # === Interactive Approvals ===
+    @app.post("/api/approvals/{request_id}")
+    async def resolve_approval(
+        request_id: str,
+        body: ApprovalBody,
+        user: UserRecord = Depends(get_current_user),
+    ) -> dict[str, Any]:
+        ok = approvals.resolve(request_id, user_id=user.user_id, payload=body.model_dump())
+        if not ok:
+            raise HTTPException(status_code=404, detail="审批请求不存在、已过期或无权操作。")
+        return {"ok": True}
+
+    # === Streaming Chat SSE ===
+    @app.post("/api/sessions/{session_id}/chat")
+    async def chat_stream(
+        session_id: str,
+        body: ChatBody,
+        user: UserRecord = Depends(get_current_user),
+    ) -> StreamingResponse:
+        state = session_store.load_state(session_id, user_id=user.user_id)
+        if state is None:
+            raise HTTPException(status_code=404, detail="会话不存在或无权访问。")
+
+        try:
+            quota = auth_store.check_and_consume(user, action="chat")
+        except RateLimitError as exc:
+            raise HTTPException(
+                status_code=status.HTTP_429_TOO_MANY_REQUESTS,
+                detail=str(exc),
+                headers={"Retry-After": str(exc.retry_after_sec)},
+            ) from exc
+        except QuotaExceededError as exc:
+            raise HTTPException(status_code=status.HTTP_429_TOO_MANY_REQUESTS, detail=str(exc)) from exc
+
+        effective_cfg, _ = resolve_user_cfg(user)
+        use_demo = body.demo_mode or (
+            not effective_cfg.llm_api_key and cfg.allow_demo_mode and llm_client_factory is None
+        )
+        agent = build_agent(session_id, demo_mode=use_demo, effective_cfg=effective_cfg)
+
+        queue: asyncio.Queue[str | None] = asyncio.Queue()
+
+        async def on_token(piece: str) -> None:
+            await queue.put(_sse_pack("token", {"text": piece}))
+
+        async def on_tool_approve(name: str, args: dict[str, Any], export_exists: bool) -> ApprovalDecision:
+            req = approvals.create(user_id=user.user_id, session_id=session_id, kind="tool_approve")
+            await queue.put(
+                _sse_pack(
+                    "tool_approve_request",
+                    {
+                        "request_id": req.request_id,
+                        "tool": name,
+                        "args": args,
+                        "export_exists": export_exists,
+                    },
+                )
+            )
+            try:
+                payload = await approvals.wait(req)
+            except asyncio.TimeoutError:
+                return ApprovalDecision(decision="reject", feedback="审批等待超时，已自动跳过此步骤。")
+            dec = payload.get("decision") or "reject"
+            if dec not in {"approve", "approve_session", "reject"}:
+                dec = "reject"
+            mod = {"overwrite_confirmed": True} if (dec != "reject" and export_exists) else None
+            return ApprovalDecision(
+                decision=dec,
+                feedback=str(payload.get("feedback") or ""),
+                modified_args=mod,
+            )
+
+        async def on_confirm_step(
+            step_title: str,
+            summary: str,
+            options: list[str],
+            allow_custom: bool,
+        ) -> dict[str, Any]:
+            req = approvals.create(user_id=user.user_id, session_id=session_id, kind="confirm_step")
+            await queue.put(
+                _sse_pack(
+                    "confirm_step_request",
+                    {
+                        "request_id": req.request_id,
+                        "step_title": step_title,
+                        "summary": summary,
+                        "options": options,
+                        "allow_custom_input": allow_custom,
+                    },
+                )
+            )
+            try:
+                payload = await approvals.wait(req)
+            except asyncio.TimeoutError:
+                return {
+                    "ok": True,
+                    "confirmed": False,
+                    "selected_option": "等待超时",
+                    "user_comment": "用户暂未响应确认，请先暂停等待进一步指示。",
+                }
+            selected = str(payload.get("selected_option") or (options[0] if options else "确认继续"))
+            comment = str(payload.get("user_comment") or "")
+            confirmed = bool(payload.get("confirmed")) if payload.get("confirmed") is not None else (not comment)
+            return {
+                "ok": True,
+                "confirmed": confirmed,
+                "selected_option": selected,
+                "user_comment": comment,
+            }
+
+        async def on_tool_start(name: str, args: dict[str, Any]) -> None:
+            await queue.put(_sse_pack("tool_start", {"tool": name, "args": args}))
+
+        async def on_tool_end(name: str, res: dict[str, Any]) -> None:
+            await queue.put(_sse_pack("tool_end", {"tool": name, "result": res}))
+            latest = session_store.load_state(session_id, user_id=user.user_id)
+            if latest:
+                await queue.put(
+                    _sse_pack(
+                        "state_update",
+                        {
+                            "state": latest.model_dump(),
+                            "artifacts": _list_session_artifacts(cfg, session_id),
+                        },
+                    )
+                )
+
+        async def _runner() -> None:
+            try:
+                await queue.put(_sse_pack("meta", {"session_id": session_id, "demo_mode": use_demo, "quota": quota.to_dict()}))
+                turn = await agent.chat(
+                    body.message,
+                    session_id=session_id,
+                    stream=True,
+                    on_token=on_token,
+                    on_tool_approve=on_tool_approve,
+                    on_confirm_step=on_confirm_step,
+                    on_tool_start=on_tool_start,
+                    on_tool_end=on_tool_end,
+                )
+                await queue.put(
+                    _sse_pack(
+                        "done",
+                        {
+                            "reply": turn.reply,
+                            "state": turn.state.model_dump(),
+                            "artifacts": _list_session_artifacts(cfg, session_id),
+                            "quota": auth_store.get_quota_status(user).to_dict(),
+                        },
+                    )
+                )
+            except Exception as exc:
+                await queue.put(_sse_pack("error", {"message": str(exc)}))
+            finally:
+                await queue.put(None)
+
+        task = asyncio.create_task(_runner())
+
+        async def _event_generator() -> AsyncIterator[str]:
+            try:
+                while True:
+                    item = await queue.get()
+                    if item is None:
+                        break
+                    yield item
+            finally:
+                if not task.done():
+                    task.cancel()
+
+        return StreamingResponse(
+            _event_generator(),
+            media_type="text/event-stream",
+            headers={
+                "Cache-Control": "no-cache",
+                "Connection": "keep-alive",
+                "X-Accel-Buffering": "no",
+            },
+        )
+
+    # Serve production-built React frontend if present
+    dist_dir = cfg.frontend_dist_dir
+    if dist_dir.is_dir() and (dist_dir / "index.html").is_file():
+        assets_dir = dist_dir / "assets"
+        if assets_dir.is_dir():
+            app.mount("/assets", StaticFiles(directory=str(assets_dir)), name="assets")
+
+        @app.get("/{full_path:path}")
+        async def serve_spa(full_path: str) -> FileResponse:
+            if full_path.startswith("api/"):
+                raise HTTPException(status_code=404, detail="API route not found")
+            cand = (dist_dir / full_path).resolve()
+            if full_path and cand.is_file() and str(cand).startswith(str(dist_dir.resolve())):
+                return FileResponse(str(cand))
+            return FileResponse(str(dist_dir / "index.html"))
+
+    return app
+
+
+def run_server() -> None:
+    import uvicorn
+
+    uvicorn.run(
+        "course_paper_writer.server.api:create_app",
+        factory=True,
+        host="0.0.0.0",
+        port=8000,
+        reload=False,
+    )

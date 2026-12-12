@@ -1,0 +1,113 @@
+# Course Paper Writer — 面向全体本科生的课程论文 · 实验报告 · 课程设计协作 Agent
+
+面向高校全体本科生（文/理/工/医/经管全学科）的**结课论文、实验报告、课程设计报告**开源写作工作台。  
+支持 **原生桌面客户端（PyWebView，Windows / macOS 双击即用）**、**公网多用户 Web 部署（Docker Compose）** 与 **Codex 风格命令行终端 CLI**「一源三端」。
+
+### 核心特性
+- **蓝紫粉白极简高端工作台**：冰川蓝 · 丁香紫 · 丝绒粉 · 珍珠白磨砂玻璃三栏界面，原生渲染 **Markdown + KaTeX 数学公式 + Mermaid 架构图**；
+- **零命令行门槛的界面内模型配置**：右上角「模型设置」一键预设 DeepSeek / 通义千问 Qwen / Kimi / 智谱 GLM / 硅基流动 / OpenAI 及任意 OpenAI 兼容接口，支持实时测试连通性，无需手动编辑 `.env`；
+- **Codex 式双重交互确认**：支持 `逐步确认 / 平衡审批 / 自动模式` 三档切换；执行 Python 计算绘图与覆盖导出前弹出审批卡片，大纲/分章节点弹出里程碑确认卡片，单条 SSE 流内实时挂起与恢复；
+- **面向公网多用户生产能力**：PBKDF2-SHA256 + HS256 JWT 多用户登录注册、租户级会话与模型配置隔离、滑窗限流与每日写作额度控制、加固无网 **Docker Python 沙箱**；
+- **学术诚信与零幻觉底线**：文献源自 OpenAlex / CrossRef(DOI 核验) / arXiv，实验数据处理强制走 Python 沙箱（桌面打包版内嵌 Python + NumPy + Matplotlib，无需本机额外安装 Python），缺失实测值统一记入右侧「待补占位符清单」绝不编造。
+
+---
+
+## 目录结构
+
+```text
+course-paper-writer/
+├── 启动桌面版.bat                     # Windows 源码一键双击启动原生桌面窗口
+├── pyproject.toml                     # Python 后端、桌面客户端与 CLI 入口
+├── .env.example                       # LLM、JWT、配额、限流与 Docker 沙箱配置模板
+├── prompts/                           # 主路由提示词 + 4 个按需场景 Skill
+├── schemas/                           # 8 个工具契约 + SessionState 一致性账本 Schema
+├── src/course_paper_writer/
+│   ├── desktop.py                     # PyWebView 原生桌面窗口（Edge WebView2 / WKWebView）
+│   ├── auth.py                        # 多用户 PBKDF2/JWT、用户隔离模型配置、限流与配额
+│   ├── state.py                       # 多租户 SessionState + SQLite 持久化
+│   ├── approval.py                    # 三档审批策略引擎（strict / confirm / auto）
+│   ├── agent.py                       # 流式 Tool-Calling 循环 + 审批/步骤确认钩子
+│   ├── server/
+│   │   ├── broker.py                  # SSE 异步挂起/恢复审批注册表
+│   │   └── api.py                     # FastAPI REST + SSE + 模型设置接口（兼静态托管前端）
+│   ├── tools/                         # file_parser / academic_search / web_search / python_sandbox / exporter
+│   ├── theme.py / tui.py / cli.py     # Codex 风格交互式终端 CLI
+├── frontend/                          # React 19 + TypeScript + Vite + Tailwind CSS v4 前端工程
+├── packaging/                         # PyInstaller Spec、应用图标生成器与 Inno Setup 安装包脚本
+├── scripts/build_desktop.py           # 本地一键构建桌面客户端与安装包
+├── .github/workflows/release-desktop.yml  # GitHub Actions 自动构建 Win/macOS 安装包并发布 Release
+├── docker/                            # 无网 Python 沙箱镜像 + 多阶段后端容器 + Compose 编排
+└── tests/                             # 核心引擎 + 服务端鉴权/隔离/设置/限流/SSE 审批 + 桌面端测试
+```
+
+---
+
+## 快速上手
+
+### 方式 1：普通本科生直接用桌面客户端（推荐）
+
+- **从 GitHub Releases 下载安装包**：
+  - Windows：下载 `CoursePaperWriter-Setup-Windows-x64-*.exe`（或便携版 `.zip`），双击打开即可进入蓝紫粉白工作台；
+  - macOS：下载 `CoursePaperWriter-macOS-arm64-*.dmg`，拖入 Applications 后打开。
+- **首次使用**：点击右上角 **「模型设置」**，选择一个平台（如 DeepSeek / 通义千问 / Kimi），粘贴你的 API Key 保存即可开始写作；不填 Key 也可直接用内置 **「演示模式」** 完整体验审批与确认流程。
+
+### 方式 2：从源码本地启动桌面客户端
+
+```powershell
+# 1. 创建虚拟环境并安装完整依赖（含桌面端 PyWebView）
+python -m venv .venv --system-site-packages
+.\.venv\Scripts\python.exe -m pip install -e ".[docs,science,desktop,dev]"
+
+# 2. 构建前端界面
+cd frontend
+npm install
+npm run build
+cd ..
+
+# 3. 启动原生桌面窗口（或直接双击根目录「启动桌面版.bat」）
+.\.venv\Scripts\course-paper-desktop.exe
+```
+
+### 方式 3：班委 / 社团公网 Web 多用户部署（Docker Compose）
+
+```bash
+Copy-Item .env.example .env   # 填入服务器配置与 32+ 位随机 JWT_SECRET
+docker compose -f docker/docker-compose.yml build
+docker compose -f docker/docker-compose.yml up -d app
+```
+
+### 方式 4：开发者 Codex 终端 CLI 模式
+
+```powershell
+.\.venv\Scripts\course-paper-writer.exe --demo   # 离线体验蓝紫粉白方向键交互
+.\.venv\Scripts\course-paper-writer.exe          # 连接真实模型
+```
+
+---
+
+## 本地打包与 GitHub Releases 自动发布
+
+- **本地构建桌面包（Windows / macOS）**：
+  ```powershell
+  .\.venv\Scripts\python.exe -m pip install -e ".[docs,science,desktop,packaging]"
+  .\.venv\Scripts\python.exe scripts/build_desktop.py --installer --version 0.1.0
+  ```
+- **GitHub 自动发布安装包**：推送版本标签即可自动触发 `.github/workflows/release-desktop.yml`，构建并上传 Windows `.exe` 安装包、便携 `.zip` 与 macOS `.dmg` 到 GitHub Releases：
+  ```bash
+  git tag v0.1.0
+  git push origin v0.1.0
+  ```
+
+---
+
+## 运行自动化测试
+
+```powershell
+.\.venv\Scripts\pytest.exe -v
+```
+
+---
+
+## 开源协议
+
+本项目基于 [MIT License](LICENSE) 开源，欢迎高校同学、社团与开发者自由使用、二次开发与部署。

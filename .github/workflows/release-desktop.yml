@@ -1,0 +1,181 @@
+name: Build & Release Desktop App
+
+on:
+  push:
+    tags:
+      - "v*"
+  workflow_dispatch:
+    inputs:
+      version:
+        description: "Version label for manual test builds"
+        required: false
+        default: "0.1.0-dev"
+
+permissions:
+  contents: write
+
+jobs:
+  test:
+    name: Backend & Frontend Checks
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          cache: "npm"
+          cache-dependency-path: frontend/package-lock.json
+
+      - name: Build Frontend
+        working-directory: frontend
+        run: |
+          npm ci
+          npm run build
+
+      - name: Install Python Dependencies & Run Pytest
+        run: |
+          python -m pip install --upgrade pip
+          pip install -e ".[docs,science,dev]"
+          pytest -v
+
+  build-windows:
+    name: Build Windows x64 (.exe Installer & Portable Zip)
+    needs: test
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          cache: "npm"
+          cache-dependency-path: frontend/package-lock.json
+
+      - name: Resolve Version
+        id: ver
+        shell: pwsh
+        run: |
+          $v = if ("${{ github.ref }}" -like "refs/tags/v*") { "${{ github.ref_name }}".TrimStart("v") } else { "${{ inputs.version || '0.1.0-dev' }}" }
+          echo "version=$v" >> $env:GITHUB_OUTPUT
+
+      - name: Build Frontend
+        working-directory: frontend
+        run: |
+          npm ci
+          npm run build
+
+      - name: Install Python Packaging Stack
+        run: |
+          python -m pip install --upgrade pip
+          pip install -e ".[docs,science,desktop,packaging]"
+
+      - name: Build Desktop App & Inno Setup Installer
+        run: |
+          python scripts/build_desktop.py --skip-frontend --installer --version "${{ steps.ver.outputs.version }}"
+
+      - name: Package Portable Zip
+        shell: pwsh
+        run: |
+          Compress-Archive -Path "dist\CoursePaperWriter\*" -DestinationPath "dist\CoursePaperWriter-Windows-x64-v${{ steps.ver.outputs.version }}-Portable.zip" -Force
+
+      - name: Upload Windows Artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: desktop-windows
+          path: |
+            dist/installer/*.exe
+            dist/*-Portable.zip
+
+  build-macos:
+    name: Build macOS Apple Silicon (.dmg)
+    needs: test
+    runs-on: macos-14
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          cache: "npm"
+          cache-dependency-path: frontend/package-lock.json
+
+      - name: Resolve Version
+        id: ver
+        run: |
+          if [[ "${{ github.ref }}" == refs/tags/v* ]]; then
+            echo "version=${GITHUB_REF_NAME#v}" >> "$GITHUB_OUTPUT"
+          else
+            echo "version=${{ inputs.version || '0.1.0-dev' }}" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Build Frontend
+        working-directory: frontend
+        run: |
+          npm ci
+          npm run build
+
+      - name: Install Python Packaging Stack
+        run: |
+          python -m pip install --upgrade pip
+          pip install -e ".[docs,science,desktop,packaging]"
+
+      - name: Generate macOS .icns Icon
+        run: |
+          python packaging/generate_icon.py
+          mkdir -p packaging/assets/icon.iconset
+          for sz in 16 32 64 128 256 512; do
+            sips -z $sz $sz packaging/assets/icon.png --out packaging/assets/icon.iconset/icon_${sz}x${sz}.png >/dev/null
+          done
+          cp packaging/assets/icon.iconset/icon_32x32.png packaging/assets/icon.iconset/icon_16x16@2x.png
+          cp packaging/assets/icon.iconset/icon_64x64.png packaging/assets/icon.iconset/icon_32x32@2x.png
+          cp packaging/assets/icon.iconset/icon_256x256.png packaging/assets/icon.iconset/icon_128x128@2x.png
+          cp packaging/assets/icon.iconset/icon_512x512.png packaging/assets/icon.iconset/icon_256x256@2x.png
+          iconutil -c icns packaging/assets/icon.iconset -o packaging/assets/icon.icns
+
+      - name: Build macOS .app & .dmg
+        run: |
+          python scripts/build_desktop.py --skip-frontend --version "${{ steps.ver.outputs.version }}"
+          mkdir -p dist/dmg_stage
+          cp -R dist/CoursePaperWriter.app dist/dmg_stage/
+          ln -s /Applications dist/dmg_stage/Applications
+          hdiutil create -volname "Course Paper Writer" -srcfolder dist/dmg_stage -ov -format UDZO "dist/CoursePaperWriter-macOS-arm64-v${{ steps.ver.outputs.version }}.dmg"
+
+      - name: Upload macOS Artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: desktop-macos
+          path: dist/*.dmg
+
+  release:
+    name: Publish GitHub Release
+    needs: [build-windows, build-macos]
+    if: startsWith(github.ref, 'refs/tags/v')
+    runs-on: ubuntu-latest
+    steps:
+      - name: Download All Built Installers
+        uses: actions/download-artifact@v4
+        with:
+          path: release-assets
+          merge-multiple: true
+
+      - name: Create GitHub Release
+        uses: softprops/action-gh-release@v2
+        with:
+          generate_release_notes: true
+          files: |
+            release-assets/*.exe
+            release-assets/*.zip
+            release-assets/*.dmg

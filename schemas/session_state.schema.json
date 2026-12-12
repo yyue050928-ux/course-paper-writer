@@ -1,0 +1,155 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "Coursework Agent Session State",
+  "description": "多轮长文档协作的全局一致性账本（Global Consistency Ledger），用于在上下文压缩或跨章节写作时维持题目、符号、图表编号、真引文与占位符零冲突。",
+  "type": "object",
+  "required": ["session_id", "scenario", "stage", "project_meta"],
+  "properties": {
+    "session_id": {
+      "type": "string",
+      "description": "当前写作任务会话唯一标识。"
+    },
+    "scenario": {
+      "type": "string",
+      "enum": ["term_paper", "lab_report", "course_design", "polish_and_defense"],
+      "description": "当前激活的主场景。"
+    },
+    "loaded_skills": {
+      "type": "array",
+      "items": {
+        "type": "string",
+        "enum": ["term_paper", "lab_report", "course_design", "polish_and_defense"]
+      },
+      "default": [],
+      "description": "本会话已加载的专项技能模块列表。"
+    },
+    "stage": {
+      "type": "string",
+      "enum": ["intake", "grounding", "outline_review", "drafting", "auditing", "delivered"],
+      "description": "当前所处工作流阶段。"
+    },
+    "project_meta": {
+      "type": "object",
+      "required": ["course_name"],
+      "properties": {
+        "course_name": { "type": "string", "description": "课程名称" },
+        "major": { "type": "string", "description": "专业方向" },
+        "title": { "type": "string", "description": "已确认的论文/实验/课设题目" },
+        "target_word_count": { "type": "integer", "minimum": 100 },
+        "citation_style": {
+          "type": "string",
+          "enum": ["gbt7714", "apa", "ieee"],
+          "default": "gbt7714"
+        },
+        "output_format": {
+          "type": "string",
+          "enum": ["markdown", "latex", "docx"],
+          "default": "markdown"
+        },
+        "language": {
+          "type": "string",
+          "enum": ["zh-CN", "en-US"],
+          "default": "zh-CN"
+        }
+      }
+    },
+    "rubric_items": {
+      "type": "array",
+      "description": "从课程任务书/评分细则提取的采分点清单。",
+      "items": {
+        "type": "object",
+        "required": ["criterion", "covered"],
+        "properties": {
+          "criterion": { "type": "string" },
+          "weight": { "type": "string" },
+          "covered": { "type": "boolean", "default": false }
+        }
+      },
+      "default": []
+    },
+    "outline_sections": {
+      "type": "array",
+      "description": "用户确认后的章节大纲与进度追踪。",
+      "items": {
+        "type": "object",
+        "required": ["section_id", "title", "status"],
+        "properties": {
+          "section_id": { "type": "string", "description": "如 1, 2.1, 3" },
+          "title": { "type": "string" },
+          "target_words": { "type": "integer" },
+          "status": {
+            "type": "string",
+            "enum": ["pending", "in_progress", "completed", "revised"]
+          },
+          "summary": { "type": "string", "description": "已完成章节的 2-3 句摘要，供后续章节衔接使用" }
+        }
+      },
+      "default": []
+    },
+    "symbol_table": {
+      "type": "array",
+      "description": "全篇统一的数学变量、物理量及缩写符号定义表。",
+      "items": {
+        "type": "object",
+        "required": ["symbol", "meaning"],
+        "properties": {
+          "symbol": { "type": "string" },
+          "meaning": { "type": "string" },
+          "unit": { "type": "string" }
+        }
+      },
+      "default": []
+    },
+    "figure_table_registry": {
+      "type": "array",
+      "description": "图、表、公式递增编号注册表，防止跨章节跳号或重号。",
+      "items": {
+        "type": "object",
+        "required": ["kind", "number", "caption", "section_id"],
+        "properties": {
+          "kind": { "type": "string", "enum": ["figure", "table", "equation"] },
+          "number": { "type": "string", "description": "如 图 3-1 / 表 2-1 / (4-2)" },
+          "caption": { "type": "string" },
+          "section_id": { "type": "string" }
+        }
+      },
+      "default": []
+    },
+    "verified_references": {
+      "type": "array",
+      "description": "仅收录经 academic_search 核验或由用户上传的真实参考文献。",
+      "items": {
+        "type": "object",
+        "required": ["ref_index", "formatted_citation", "source"],
+        "properties": {
+          "ref_index": { "type": "integer", "minimum": 1 },
+          "title": { "type": "string" },
+          "authors": { "type": "array", "items": { "type": "string" } },
+          "year": { "type": "integer" },
+          "doi": { "type": "string" },
+          "formatted_citation": { "type": "string" },
+          "source": {
+            "type": "string",
+            "enum": ["academic_search", "user_upload", "web_standard"]
+          }
+        }
+      },
+      "default": []
+    },
+    "placeholders": {
+      "type": "array",
+      "description": "尚未关闭的真实数据/截图/参数占位符清单，交付前逐项提醒用户补齐。",
+      "items": {
+        "type": "object",
+        "required": ["placeholder_id", "section_id", "description", "resolved"],
+        "properties": {
+          "placeholder_id": { "type": "string" },
+          "section_id": { "type": "string" },
+          "description": { "type": "string" },
+          "resolved": { "type": "boolean", "default": false }
+        }
+      },
+      "default": []
+    }
+  }
+}

@@ -1,0 +1,33 @@
+# Python
+__pycache__/
+*.py[cod]
+*.egg-info/
+.venv/
+venv/
+dist/
+build/
+.pytest_cache/
+
+# Secrets & local runtime data
+.env
+.env.*
+!.env.example
+data/
+.chainlit/
+*.db
+*.sqlite3
+*.log
+
+# OS & editor files
+.DS_Store
+Thumbs.db
+.vscode/
+.idea/
+
+# Frontend
+frontend/node_modules/
+frontend/dist/
+
+# Desktop packaging generated artifacts
+packaging/assets/*.icns
+packaging/assets/icon.iconset/

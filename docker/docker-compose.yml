@@ -1,0 +1,29 @@
+services:
+  # Build the hardened Python sandbox image first (profiled or built via `docker compose build`)
+  sandbox-image:
+    build:
+      context: ..
+      dockerfile: docker/sandbox.Dockerfile
+    image: course-paper-sandbox:latest
+    command: ["python", "-c", "print('sandbox image ready')"]
+    restart: "no"
+
+  app:
+    build:
+      context: ..
+      dockerfile: docker/backend.Dockerfile
+    image: course-paper-writer:latest
+    ports:
+      - "8000:8000"
+    env_file:
+      - ../.env
+    environment:
+      - DATA_DIR=/app/data
+      - SANDBOX_BACKEND=docker
+      - SANDBOX_DOCKER_IMAGE=course-paper-sandbox:latest
+      - CORS_ORIGINS=http://localhost:8000,http://127.0.0.1:8000
+    volumes:
+      - ../data:/app/data
+      # Mount Docker socket so backend spawns isolated --network=none sandbox containers
+      - /var/run/docker.sock:/var/run/docker.sock
+    restart: unless-stopped
