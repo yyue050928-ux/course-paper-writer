@@ -493,7 +493,7 @@ export function InspectorPanel({
               "请加载 rubric_peer_review 对当前文档执行四轮交稿门禁与 12 轴法医一致性终审，并更新审计门禁状态。"
             )
           }
-          className="flex items-center justify-center gap-1 rounded-xl border border-claude-200/80 bg-white/90 py-2 text-[11px] font-medium text-claude-600 transition hover:border-claude-300 hover:bg-claude-50/60"
+          className="flex items-center justify-center gap-1 rounded-xl border border-claude-200/85 bg-white/90 py-2 text-[11px] font-medium text-claude-700 transition hover:border-claude-300 hover:bg-claude-50/70"
         >
           <ShieldCheck className="h-3.5 w-3.5" />
           终审
@@ -501,7 +501,7 @@ export function InspectorPanel({
         <button
           type="button"
           onClick={() => onQuickPrompt("请把当前已完成的报告内容整理并导出为规范排版的 Word (.docx) 文档。")}
-          className="flex items-center justify-center gap-1 rounded-xl border border-claude-200/90 bg-white/90 py-2 text-[11px] font-medium text-claude-700 transition hover:border-claude-300 hover:bg-stone-100/75"
+          className="flex items-center justify-center gap-1 rounded-xl border border-claude-200/85 bg-white/90 py-2 text-[11px] font-medium text-claude-700 transition hover:border-claude-300 hover:bg-claude-50/70"
         >
           <FileOutput className="h-3.5 w-3.5" />
           Word
@@ -513,7 +513,7 @@ export function InspectorPanel({
               "请加载 polish_and_defense 并调用 export_defense_pptx，根据当前报告生成一份 8–10 页可编辑的 16:9 蓝紫粉白学术答辩 PPT（含演讲者备注与高质量版式节奏），并附 6 道高频追问 Q&A。"
             )
           }
-          className="flex items-center justify-center gap-1 rounded-xl border border-stone-200/90 bg-white/90 py-2 text-[11px] font-medium text-stone-700 transition hover:border-claude-300 hover:bg-claude-50/60 hover:text-claude-700"
+          className="flex items-center justify-center gap-1 rounded-xl border border-claude-200/85 bg-white/90 py-2 text-[11px] font-medium text-claude-700 transition hover:border-claude-300 hover:bg-claude-50/70"
         >
           <Presentation className="h-3.5 w-3.5" />
           答辩PPT

@@ -12,7 +12,7 @@ interface Props {
 const CAPABILITY_PILLS = [
   { label: "学科分流", dot: "bg-claude-500", delay: "320ms" },
   { label: "数据绘图", dot: "bg-amber-600", delay: "420ms" },
-  { label: "四轮终审", dot: "bg-stone-600", delay: "520ms" },
+  { label: "四轮终审", dot: "bg-claude-600", delay: "520ms" },
 ];
 
 export function LaunchTransition({
@@ -144,7 +144,7 @@ export function LaunchTransition({
           </div>
 
           {/* Inner Counter-Clockwise Orbit */}
-          <div className="cpw-orbit-ccw absolute inset-3.5 rounded-full border border-dashed border-stone-400/55">
+          <div className="cpw-orbit-ccw absolute inset-3.5 rounded-full border border-dashed border-claude-300/45">
             <span className="absolute -bottom-1 left-1/2 h-2 w-2 -translate-x-1/2 rounded-full bg-amber-600 shadow-[0_0_10px_rgba(196,154,108,0.8)]" />
           </div>
 
@@ -174,7 +174,7 @@ export function LaunchTransition({
           {CAPABILITY_PILLS.map((pill) => (
             <span
               key={pill.label}
-              className="cpw-rise-in inline-flex items-center gap-1.5 rounded-full border border-stone-200/90 bg-white/85 px-3 py-1 text-[11px] font-medium text-stone-600 shadow-2xs backdrop-blur-md"
+              className="cpw-rise-in inline-flex items-center gap-1.5 rounded-full border border-claude-200/80 bg-white/85 px-3 py-1 text-[11px] font-medium text-stone-600 shadow-2xs backdrop-blur-md"
               style={{ animationDelay: pill.delay }}
             >
               <span className={`h-1.5 w-1.5 rounded-full ${pill.dot}`} />
