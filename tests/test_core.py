@@ -12,7 +12,7 @@ import pytest
 
 from course_paper_writer.agent import CourseworkAgent, extract_inline_file_mentions
 from course_paper_writer.approval import ApprovalDecision, ApprovalPolicy
-from course_paper_writer.cli import _build_offline_demo_client, build_parser
+from course_paper_writer.cli import build_parser
 from course_paper_writer.config import Settings
 from course_paper_writer.prompts import PromptManager
 from course_paper_writer.state import SessionState, SQLiteSessionStore
@@ -43,16 +43,28 @@ def test_schemas_are_valid_and_aligned(test_settings: Settings) -> None:
         "update_session_state",
         "file_parser",
         "academic_search",
+        "verify_references",
+        "profile_dataset",
         "web_search",
         "python_sandbox",
         "confirm_step",
         "document_exporter",
+        "export_defense_pptx",
     ]
 
     state_schema = json.loads(
         (test_settings.schemas_dir / "session_state.schema.json").read_text(encoding="utf-8")
     )
-    for key in ("session_id", "scenario", "stage", "project_meta", "verified_references", "placeholders"):
+    for key in (
+        "session_id",
+        "scenario",
+        "stage",
+        "project_meta",
+        "verified_references",
+        "placeholders",
+        "terminology_ledger",
+        "audit_gates",
+    ):
         assert key in state_schema["properties"]
 
 
@@ -350,6 +362,73 @@ def test_inline_file_mentions_extraction(tmp_path: Path) -> None:
     assert found == [f1.resolve(), f2.resolve()]
 
 
+def _make_mock_streaming_client() -> Any:
+    """Deterministic streaming mock LLM client used solely inside automated unit tests."""
+
+    class _MockCompletions:
+        def __init__(self) -> None:
+            self.round = 0
+
+        async def create(self, **kwargs: Any) -> Any:
+            self.round += 1
+
+            async def _gen(chunks: list[Any]) -> Any:
+                for ch in chunks:
+                    yield ch
+
+            def _txt(tok: str) -> Any:
+                return SimpleNamespace(choices=[SimpleNamespace(delta=SimpleNamespace(content=tok, tool_calls=None))])
+
+            def _tc(idx: int, cid: str, name: str, args_str: str) -> Any:
+                return SimpleNamespace(
+                    choices=[
+                        SimpleNamespace(
+                            delta=SimpleNamespace(
+                                content=None,
+                                tool_calls=[
+                                    SimpleNamespace(
+                                        index=idx,
+                                        id=cid,
+                                        function=SimpleNamespace(name=name, arguments=args_str),
+                                    )
+                                ],
+                            )
+                        )
+                    ]
+                )
+
+            if self.round == 1:
+                return _gen(
+                    [
+                        _tc(0, "t1", "load_skill", '{"skill_name": "lab_report"}'),
+                        _tc(1, "t2", "python_sandbox", '{"purpose": "uncertainty", "code": "print(9.800)"}'),
+                    ]
+                )
+            if self.round == 2:
+                return _gen(
+                    [
+                        _tc(
+                            0,
+                            "t3",
+                            "confirm_step",
+                            json.dumps(
+                                {
+                                    "step_title": "确认《大学物理》实验报告大纲与下一步",
+                                    "summary": "测试大纲确认",
+                                    "options": ["确认继续", "调整大纲"],
+                                },
+                                ensure_ascii=False,
+                            ),
+                        )
+                    ]
+                )
+            reply = "已完成实验数据处理与大纲确认。"
+            self.round = 0
+            return _gen([_txt(reply[i : i + 4]) for i in range(0, len(reply), 4)])
+
+    return SimpleNamespace(chat=SimpleNamespace(completions=_MockCompletions()))
+
+
 def test_streaming_approval_rejection_and_confirm_step(test_settings: Settings) -> None:
     """Verify live token streaming, rejected tool feedback loop, and interactive confirm_step."""
     streamed_tokens: list[str] = []
@@ -368,10 +447,10 @@ def test_streaming_approval_rejection_and_confirm_step(test_settings: Settings) 
         confirmed_steps.append(title)
         return {"ok": True, "confirmed": True, "selected_option": options[0], "user_comment": ""}
 
-    demo_client = _build_offline_demo_client()
+    mock_client = _make_mock_streaming_client()
     agent = CourseworkAgent(
         settings=test_settings,
-        client=demo_client,
+        client=mock_client,
         approval_policy=ApprovalPolicy(mode="confirm"),
     )
 
@@ -386,8 +465,8 @@ def test_streaming_approval_rejection_and_confirm_step(test_settings: Settings) 
         )
     )
 
-    assert len(streamed_tokens) > 5
-    assert "离线演示模式" in "".join(streamed_tokens)
+    assert len(streamed_tokens) >= 3
+    assert "已完成实验数据处理" in "".join(streamed_tokens)
     assert confirmed_steps == ["确认《大学物理》实验报告大纲与下一步"]
 
     sandbox_events = [e for e in turn.tool_events if e["tool"] == "python_sandbox"]
@@ -398,12 +477,11 @@ def test_streaming_approval_rejection_and_confirm_step(test_settings: Settings) 
 
 def test_tui_banner_and_cards_render_cleanly(test_settings: Settings) -> None:
     parser = build_parser()
-    parsed = parser.parse_args(["--mode", "strict", "--demo"])
+    parsed = parser.parse_args(["--mode", "strict"])
     assert parsed.mode == "strict"
-    assert parsed.demo is True
 
-    agent = CourseworkAgent(settings=test_settings, client=_build_offline_demo_client())
-    ui = CodexTerminalUI(agent, session_id="ui_render", demo_mode=True)
+    agent = CourseworkAgent(settings=test_settings, client=_make_mock_streaming_client())
+    ui = CodexTerminalUI(agent, session_id="ui_render")
     with ui.console.capture() as cap:
         ui.render_banner()
         ui.console.print(ui._render_tool_card("python_sandbox", {"purpose": "uncertainty", "code": "x = 1 + 1"}, False))

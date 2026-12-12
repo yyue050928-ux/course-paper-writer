@@ -11,9 +11,12 @@ from course_paper_writer.config import Settings
 from course_paper_writer.prompts import PromptManager
 from course_paper_writer.state import SessionState, SQLiteSessionStore
 from course_paper_writer.tools.academic_search import search_academic_literature
+from course_paper_writer.tools.data_profiler import profile_dataset
 from course_paper_writer.tools.exporter import export_document
 from course_paper_writer.tools.file_parser import parse_file
+from course_paper_writer.tools.pptx_exporter import export_defense_pptx
 from course_paper_writer.tools.python_sandbox import run_python_sandbox
+from course_paper_writer.tools.ref_verifier import verify_references_batch
 from course_paper_writer.tools.web_search import search_web
 
 
@@ -61,11 +64,18 @@ class ToolRegistry:
             self.settings.project_root,
         ]
 
-    def preview_export_target(self, args: dict[str, Any], session_id: str) -> Path:
-        """Resolve where document_exporter would write so the approval UI can detect overwrites."""
+    def preview_export_target(
+        self, args: dict[str, Any], session_id: str, tool_name: str = "document_exporter"
+    ) -> Path:
+        """Resolve where document_exporter or export_defense_pptx would write so approval UI detects overwrites."""
         from course_paper_writer.tools.exporter import _resolve_output_path
 
         exports_dir = self.settings.exports_dir / session_id
+        if tool_name == "export_defense_pptx":
+            out_path = _resolve_output_path(str(args.get("output_path", "defense_slides.pptx")), exports_dir)
+            if out_path.suffix.lower() != ".pptx":
+                out_path = out_path.with_suffix(".pptx")
+            return out_path
         target_format = str(args.get("target_format", "docx")).lower()
         out_path = _resolve_output_path(str(args.get("output_path", f"output.{target_format}")), exports_dir)
         expected_ext = f".{target_format}"
@@ -101,11 +111,15 @@ class ToolRegistry:
                 "ok": True,
                 "stage": state.stage,
                 "summary": {
+                    "discipline": state.project_meta.discipline,
+                    "discipline_confirmed": state.project_meta.discipline_confirmed,
                     "title": state.project_meta.title,
                     "outline_count": len(state.outline_sections),
                     "symbol_count": len(state.symbol_table),
+                    "terminology_count": len(state.terminology_ledger),
                     "figure_table_count": len(state.figure_table_registry),
                     "open_placeholders": sum(1 for p in state.placeholders if not p.resolved),
+                    "audit_gates_passed": sum(1 for g in state.audit_gates if g.status == "passed"),
                 },
             }
 
@@ -144,6 +158,40 @@ class ToolRegistry:
                 self.store.save_state(state)
             return res
 
+        if name == "verify_references":
+            style = args.get("citation_style") or state.project_meta.citation_style
+            res = await verify_references_batch(
+                references=args.get("references") or [],
+                citation_style=style,
+                contact_email=self.settings.academic_contact_email,
+            )
+            if res.get("ok"):
+                for item in res.get("results") or []:
+                    auth = item.get("authoritative") or {}
+                    claimed = item.get("claimed") or {}
+                    issues = [i.get("message", "") for i in (item.get("critical_issues") or []) + (item.get("warning_issues") or [])]
+                    state.add_reference(
+                        formatted_citation=item.get("corrected_citation") or claimed.get("raw_citation") or "",
+                        title=auth.get("title") or claimed.get("title") or "",
+                        authors=auth.get("authors") or claimed.get("authors") or [],
+                        year=auth.get("year") or claimed.get("year"),
+                        doi=auth.get("doi") or claimed.get("doi") or "",
+                        source="academic_search" if auth else "user_upload",
+                        verification_status=item.get("status", "unverifiable"),
+                        verification_note="；".join(issues[:2]),
+                    )
+                self.store.save_state(state)
+            return res
+
+        if name == "profile_dataset":
+            return await asyncio.to_thread(
+                profile_dataset,
+                file_path=str(args.get("file_path", "")),
+                allowed_roots=self._allowed_read_roots(state.session_id),
+                group_by=args.get("group_by"),
+                sheet_name=args.get("sheet_name"),
+            )
+
         if name == "web_search":
             return await search_web(
                 query=str(args.get("query", "")),
@@ -177,6 +225,18 @@ class ToolRegistry:
                 allowed_roots=self._allowed_read_roots(state.session_id),
                 template_path=args.get("template_path"),
                 citation_style=str(args.get("citation_style", state.project_meta.citation_style)),
+                overwrite_confirmed=bool(args.get("overwrite_confirmed", False)),
+            )
+
+        if name == "export_defense_pptx":
+            return await asyncio.to_thread(
+                export_defense_pptx,
+                deck_title=str(args.get("deck_title") or state.project_meta.title or "本科课程答辩汇报"),
+                slides=args.get("slides") or [],
+                output_path=str(args.get("output_path", "defense_slides.pptx")),
+                exports_dir=self.settings.exports_dir / state.session_id,
+                allowed_roots=self._allowed_read_roots(state.session_id),
+                subtitle=str(args.get("subtitle") or state.project_meta.course_name or ""),
                 overwrite_confirmed=bool(args.get("overwrite_confirmed", False)),
             )
 

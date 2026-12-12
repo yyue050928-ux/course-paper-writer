@@ -96,8 +96,6 @@ def build_desktop_settings(*, port: int, data_dir: Path | None = None):
         data_dir=resolved_data_dir,
         desktop_mode=True,
         allow_user_api_keys=True,
-        daily_turn_quota=max(base.daily_turn_quota, 9999),
-        rate_limit_per_minute=max(base.rate_limit_per_minute, 60),
         cors_origins=(f"http://127.0.0.1:{port}", f"http://localhost:{port}"),
     )
 

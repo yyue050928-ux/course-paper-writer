@@ -100,7 +100,7 @@ def create_console() -> Console:
     return Console(theme=RICH_THEME, highlight=False)
 
 
-def gradient_brand_mark(title: str = "Course Paper Writer", version: str = "v0.1") -> Text:
+def gradient_brand_mark(title: str = "Course Paper Writer", version: str = "v0.2") -> Text:
     """Subtle, restrained Blue -> Violet -> Pink -> White brand signature."""
     return Text.assemble(
         ("◆", f"bold {PALETTE['blue']}"),

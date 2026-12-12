@@ -59,7 +59,8 @@ export function ApprovalCard({ item, onResolve }: Props) {
 
   const isPython = item.tool === "python_sandbox";
   const isExport = item.tool === "document_exporter";
-  const isOverwrite = isExport && item.export_exists;
+  const isPptx = item.tool === "export_defense_pptx";
+  const isOverwrite = (isExport || isPptx) && item.export_exists;
 
   return (
     <div
@@ -112,6 +113,23 @@ export function ApprovalCard({ item, onResolve }: Props) {
             {isOverwrite && (
               <p className="mt-2 rounded-lg bg-rose-100/80 px-3 py-1.5 font-medium text-rose-700">
                 目标文件已存在，确认后将覆盖原文档。
+              </p>
+            )}
+          </div>
+        ) : isPptx ? (
+          <div className="space-y-1.5 text-slate-700">
+            <div>
+              答辩标题：<strong className="text-violet-700">{String(item.args.deck_title || "课程答辩汇报")}</strong>
+            </div>
+            <div>
+              预计页数：<strong>{1 + (Array.isArray(item.args.slides) ? item.args.slides.length : 0)} 页</strong>（含封面与演讲备注）
+            </div>
+            <div>
+              目标路径：<code className="rounded bg-white/90 px-1.5 py-0.5 font-mono">{String(item.args.output_path || "defense_slides.pptx")}</code>
+            </div>
+            {isOverwrite && (
+              <p className="mt-2 rounded-lg bg-rose-100/80 px-3 py-1.5 font-medium text-rose-700">
+                目标 PPTX 文件已存在，确认后将覆盖原文件。
               </p>
             )}
           </div>

@@ -4,11 +4,12 @@
 支持 **原生桌面客户端（PyWebView，Windows / macOS 双击即用）**、**公网多用户 Web 部署（Docker Compose）** 与 **Codex 风格命令行终端 CLI**「一源三端」。
 
 ### 核心特性
-- **蓝紫粉白极简高端工作台**：冰川蓝 · 丁香紫 · 丝绒粉 · 珍珠白磨砂玻璃三栏界面，原生渲染 **Markdown + KaTeX 数学公式 + Mermaid 架构图**；
-- **零命令行门槛的界面内模型配置**：右上角「模型设置」一键预设 DeepSeek / 通义千问 Qwen / Kimi / 智谱 GLM / 硅基流动 / OpenAI 及任意 OpenAI 兼容接口，支持实时测试连通性，无需手动编辑 `.env`；
-- **Codex 式双重交互确认**：支持 `逐步确认 / 平衡审批 / 自动模式` 三档切换；执行 Python 计算绘图与覆盖导出前弹出审批卡片，大纲/分章节点弹出里程碑确认卡片，单条 SSE 流内实时挂起与恢复；
-- **面向公网多用户生产能力**：PBKDF2-SHA256 + HS256 JWT 多用户登录注册、租户级会话与模型配置隔离、滑窗限流与每日写作额度控制、加固无网 **Docker Python 沙箱**；
-- **学术诚信与零幻觉底线**：文献源自 OpenAlex / CrossRef(DOI 核验) / arXiv，实验数据处理强制走 Python 沙箱（桌面打包版内嵌 Python + NumPy + Matplotlib，无需本机额外安装 Python），缺失实测值统一记入右侧「待补占位符清单」绝不编造。
+- **开写前学科分流 + 双层 11 技能工作流（v0.2 全面升级）**：创作前先确认课程所属**学科大类（工科 / 理科 / 经管社科 / 文史哲法 / 医农交叉）**自动切换写作范式、图表策略与审校基准；内置 4 大主场景（结课论文 / 实验报告 / 课程设计 / 润色答辩）+ 7 大跨场景专项能力（**文献精读卡**、**数据剖析与多面板科研绘图**、**学术架构与机理示意图**、**数学建模拆题与模型决策**、**多源引文字段核验**、**反防御主文精炼与去 AI 味**、**三视角盲审与 12 轴法医一致性终审**）；
+- **蓝紫粉白极简高端工作台**：冰川蓝 · 丁香紫 · 丝绒粉 · 珍珠白磨砂玻璃三栏界面，配顶部六阶段门禁进度轨、学科大类选择器与右侧四轮终审/术语锁定账本，原生渲染 **Markdown + KaTeX 数学公式 + Mermaid 架构图**；
+- **零命令行门槛的界面内模型配置**：右上角「模型设置」一键预设 DeepSeek / 通义千问 Qwen / Kimi / 智谱 GLM / 硅基流动 / OpenAI 及自定义兼容接口，支持实时测试连通性，无需手动编辑 `.env`；
+- **Codex 式双重交互确认**：支持 `逐步确认 / 平衡审批 / 自动模式` 三档切换；执行 Python 计算绘图、文档/PPTX 覆盖导出前弹出审批卡片，学科确认/大纲/分章节点弹出里程碑确认卡片，单条 SSE 流内实时挂起与恢复；
+- **先剖析后出图 + 矢量多面板 + 可编辑答辩 PPT**：`profile_dataset` 拦截小样本均值柱/双 Y 轴/饼图；沙箱内置 `cpw_plot_style` 自动匹配中文字体、期刊尺寸预设、对齐 `(a)/(b)` 子图标签、灰度校验与布局 QA；`verify_references` 多源字段核验引文；`export_defense_pptx` 直出 16:9 可编辑蓝紫粉白答辩 `.pptx`（嵌真图、写演讲备注并做 XML QA 自检）；
+- **学术诚信与零幻觉底线**：文献源自 OpenAlex / CrossRef(DOI 核验) / arXiv，实验数据处理强制走 Python 沙箱（桌面打包版内嵌 Python + NumPy + Matplotlib），导出自动执行占位符/LaTeX 引用/隐私/AI 套话预检，缺失实测值统一记入右侧「待补占位符清单」绝不编造。
 
 ---
 
@@ -18,12 +19,12 @@
 course-paper-writer/
 ├── 启动桌面版.bat                     # Windows 源码一键双击启动原生桌面窗口
 ├── pyproject.toml                     # Python 后端、桌面客户端与 CLI 入口
-├── .env.example                       # LLM、JWT、配额、限流与 Docker 沙箱配置模板
-├── prompts/                           # 主路由提示词 + 4 个按需场景 Skill
-├── schemas/                           # 8 个工具契约 + SessionState 一致性账本 Schema
+├── .env.example                       # LLM、JWT 与 Docker 沙箱配置模板
+├── prompts/                           # 主路由提示词 + 4 主场景 + 7 专项 Skill
+├── schemas/                           # 11 个工具契约 + SessionState 一致性账本 Schema
 ├── src/course_paper_writer/
 │   ├── desktop.py                     # PyWebView 原生桌面窗口（Edge WebView2 / WKWebView）
-│   ├── auth.py                        # 多用户 PBKDF2/JWT、用户隔离模型配置、限流与配额
+│   ├── auth.py                        # 多用户 PBKDF2/JWT 与用户隔离模型配置
 │   ├── state.py                       # 多租户 SessionState + SQLite 持久化
 │   ├── approval.py                    # 三档审批策略引擎（strict / confirm / auto）
 │   ├── agent.py                       # 流式 Tool-Calling 循环 + 审批/步骤确认钩子
@@ -37,7 +38,7 @@ course-paper-writer/
 ├── scripts/build_desktop.py           # 本地一键构建桌面客户端与安装包
 ├── .github/workflows/release-desktop.yml  # GitHub Actions 自动构建 Win/macOS 安装包并发布 Release
 ├── docker/                            # 无网 Python 沙箱镜像 + 多阶段后端容器 + Compose 编排
-└── tests/                             # 核心引擎 + 服务端鉴权/隔离/设置/限流/SSE 审批 + 桌面端测试
+└── tests/                             # 核心引擎 + 服务端鉴权/隔离/设置/SSE 审批 + 工作流 + 桌面端测试
 ```
 
 ---
@@ -49,7 +50,7 @@ course-paper-writer/
 - **从 GitHub Releases 下载安装包**：
   - Windows：下载 `CoursePaperWriter-Setup-Windows-x64-*.exe`（或便携版 `.zip`），双击打开即可进入蓝紫粉白工作台；
   - macOS：下载 `CoursePaperWriter-macOS-arm64-*.dmg`，拖入 Applications 后打开。
-- **首次使用**：点击右上角 **「模型设置」**，选择一个平台（如 DeepSeek / 通义千问 / Kimi），粘贴你的 API Key 保存即可开始写作；不填 Key 也可直接用内置 **「演示模式」** 完整体验审批与确认流程。
+- **首次使用**：点击右上角 **「模型设置」**，选择一个平台（如 DeepSeek / 通义千问 / Kimi / OpenAI），粘贴你的 API Key 保存并测试连通性即可开始正式写作。
 
 ### 方式 2：从源码本地启动桌面客户端
 
@@ -79,8 +80,7 @@ docker compose -f docker/docker-compose.yml up -d app
 ### 方式 4：开发者 Codex 终端 CLI 模式
 
 ```powershell
-.\.venv\Scripts\course-paper-writer.exe --demo   # 离线体验蓝紫粉白方向键交互
-.\.venv\Scripts\course-paper-writer.exe          # 连接真实模型
+.\.venv\Scripts\course-paper-writer.exe          # 启动 Codex 风格交互式终端 Agent
 ```
 
 ---
@@ -90,12 +90,12 @@ docker compose -f docker/docker-compose.yml up -d app
 - **本地构建桌面包（Windows / macOS）**：
   ```powershell
   .\.venv\Scripts\python.exe -m pip install -e ".[docs,science,desktop,packaging]"
-  .\.venv\Scripts\python.exe scripts/build_desktop.py --installer --version 0.1.0
+  .\.venv\Scripts\python.exe scripts/build_desktop.py --installer --version 0.2.0
   ```
 - **GitHub 自动发布安装包**：推送版本标签即可自动触发 `.github/workflows/release-desktop.yml`，构建并上传 Windows `.exe` 安装包、便携 `.zip` 与 macOS `.dmg` 到 GitHub Releases：
   ```bash
-  git tag v0.1.0
-  git push origin v0.1.0
+  git tag v0.2.0
+  git push origin v0.2.0
   ```
 
 ---

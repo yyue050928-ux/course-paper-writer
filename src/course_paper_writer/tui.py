@@ -70,13 +70,16 @@ _STAGE_LABELS: dict[str, str] = {
 }
 
 _TOOL_LABELS: dict[str, str] = {
-    "load_skill": "加载场景规范",
+    "load_skill": "加载技能规范",
     "update_session_state": "同步状态账本",
     "file_parser": "解析课程文档",
+    "profile_dataset": "剖析数据与选图顾问",
     "academic_search": "检索学术文献",
+    "verify_references": "多源交叉核验引文",
     "web_search": "检索技术标准",
     "python_sandbox": "执行 Python 计算与绘图",
     "document_exporter": "导出格式化文档",
+    "export_defense_pptx": "生成可编辑答辩 PPT",
 }
 
 
@@ -145,10 +148,8 @@ class CodexTerminalUI:
         agent: CourseworkAgent,
         *,
         session_id: str | None = None,
-        demo_mode: bool = False,
     ) -> None:
         self.agent = agent
-        self.demo_mode = demo_mode
         self.console = create_console()
         state = self.agent.store.get_or_create_state(session_id)
         self.session_id = state.session_id
@@ -196,14 +197,12 @@ class CodexTerminalUI:
             ("class:tb.key", "待补 "),
             ("class:tb.pink" if open_ph else "class:tb.val", str(open_ph)),
         ]
-        if self.demo_mode:
-            items.extend([("class:tb.sep", "  ·  "), ("class:tb.pink", "DEMO")])
         items.append(("class:tb.sep", "     @文件挂载  ·  Tab 补全  ·  /help"))
         return items
 
     def render_banner(self) -> None:
         state = self.agent.store.get_or_create_state(self.session_id)
-        model_label = "offline-demo" if self.demo_mode else self.agent.settings.llm_model
+        model_label = self.agent.settings.llm_model
         scenario = _SCENARIO_LABELS.get(state.scenario or "", "自动识别")
         stage = _STAGE_LABELS.get(state.stage, state.stage)
 
@@ -299,6 +298,22 @@ class CodexTerminalUI:
             parts: list[RenderableType] = [tbl]
             if export_exists:
                 parts.extend([Text(""), Text("目标文件已存在，确认后将覆盖原文件。", style="danger")])
+            content = Group(*parts)
+            title = (
+                f"[{PALETTE['rose_danger']}]◇  覆盖确认 · {label}[/]"
+                if export_exists
+                else f"[{PALETTE['pink']}]◇  步骤审批 · {label}[/]"
+            )
+        elif tool_name == "export_defense_pptx":
+            tbl = Table.grid(padding=(0, 2))
+            tbl.add_column(style="subtle", min_width=8)
+            tbl.add_column(style=PALETTE["white"])
+            tbl.add_row("答辩标题", str(args.get("deck_title", "")))
+            tbl.add_row("保存路径", str(args.get("output_path", "defense_slides.pptx")))
+            tbl.add_row("幻灯片数", f"{1 + len(args.get('slides') or [])} 页（含封面）")
+            parts = [tbl]
+            if export_exists:
+                parts.extend([Text(""), Text("目标 PPTX 文件已存在，确认后将覆盖原文件。", style="danger")])
             content = Group(*parts)
             title = (
                 f"[{PALETTE['rose_danger']}]◇  覆盖确认 · {label}[/]"
@@ -694,7 +709,7 @@ class CodexTerminalUI:
                 detail = str(args.get("query", ""))[:48]
             elif name == "python_sandbox":
                 detail = str(args.get("purpose", "statistics"))
-            elif name == "document_exporter":
+            elif name in ("document_exporter", "export_defense_pptx"):
                 detail = str(args.get("output_path", ""))
             suffix = f" [subtle]· {detail}[/subtle]" if detail else ""
             status_spinner = self.console.status(
@@ -716,7 +731,7 @@ class CodexTerminalUI:
                 elif name == "python_sandbox":
                     files = res.get("generated_files") or []
                     extra = f" · 生成 {len(files)} 个文件" if files else " · 计算完成"
-                elif name == "document_exporter":
+                elif name in ("document_exporter", "export_defense_pptx"):
                     extra = f" · {Path(str(res.get('output_path', ''))).name}"
                 self.console.print(f"  [{PALETTE['aqua_ok']}]✓[/] [muted]{label}[/muted][subtle]{extra}[/subtle]")
             elif res.get("rejected_by_user"):

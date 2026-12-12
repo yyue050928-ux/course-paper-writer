@@ -1,4 +1,4 @@
-"""Production FastAPI backend with JWT auth, quota/rate-limit, SSE streaming & interactive approvals."""
+"""Production FastAPI backend with JWT auth, per-user model settings, SSE streaming & interactive approvals."""
 
 from __future__ import annotations
 
@@ -22,18 +22,15 @@ from course_paper_writer.approval import ApprovalDecision, ApprovalMode, Approva
 from course_paper_writer.auth import (
     AuthError,
     AuthStore,
-    QuotaExceededError,
-    RateLimitError,
     UserModelSettings,
     UserRecord,
     create_jwt,
     decode_jwt,
     mask_secret,
 )
-from course_paper_writer.cli import _build_offline_demo_client
 from course_paper_writer.config import Settings
 from course_paper_writer.server.broker import ApprovalRegistry
-from course_paper_writer.state import SQLiteSessionStore
+from course_paper_writer.state import DisciplineType, SQLiteSessionStore
 
 MAX_UPLOAD_BYTES = 15 * 1024 * 1024  # 15 MB per file
 _SAFE_FILENAME_RE = re.compile(r"[^a-zA-Z0-9._\u4e00-\u9fa5-]")
@@ -53,12 +50,19 @@ class LoginBody(BaseModel):
 
 class CreateSessionBody(BaseModel):
     course_name: str = ""
+    discipline: DisciplineType = ""
+    discipline_confirmed: bool = False
     scenario: Literal["term_paper", "lab_report", "course_design", "polish_and_defense"] | None = None
+
+
+class DisciplineBody(BaseModel):
+    discipline: DisciplineType
+    course_name: str | None = None
+    confirmed: bool = True
 
 
 class ChatBody(BaseModel):
     message: str = Field(min_length=1, max_length=20_000)
-    demo_mode: bool = False
 
 
 class ApprovalBody(BaseModel):
@@ -109,7 +113,7 @@ def _list_session_artifacts(settings: Settings, session_id: str) -> list[dict[st
         if not root.is_dir():
             continue
         for p in sorted(root.iterdir()):
-            if not p.is_file() or p.name.startswith("_run_"):
+            if not p.is_file() or p.name.startswith("_run_") or p.name == "cpw_plot_style.py":
                 continue
             items.append(
                 {
@@ -144,11 +148,7 @@ def create_app(
     cfg = settings or Settings.from_env()
     cfg.ensure_dirs()
 
-    auth_store = AuthStore(
-        cfg.db_path,
-        default_daily_quota=cfg.daily_turn_quota,
-        per_minute_limit=cfg.rate_limit_per_minute,
-    )
+    auth_store = AuthStore(cfg.db_path)
     session_store = SQLiteSessionStore(cfg.db_path)
     approvals = ApprovalRegistry()
     session_policies: dict[str, ApprovalPolicy] = {}
@@ -174,16 +174,9 @@ def create_app(
         )
         return effective, u_cfg
 
-    def build_agent(session_id: str, *, demo_mode: bool, effective_cfg: Settings) -> CourseworkAgent:
+    def build_agent(session_id: str, *, effective_cfg: Settings) -> CourseworkAgent:
         policy = get_policy(session_id)
-        if demo_mode:
-            if not cfg.allow_demo_mode:
-                raise HTTPException(status_code=403, detail="当前服务器已关闭演示模式。")
-            client = _build_offline_demo_client()
-        elif llm_client_factory is not None:
-            client = llm_client_factory()
-        else:
-            client = None
+        client = llm_client_factory() if llm_client_factory is not None else None
         return CourseworkAgent(settings=effective_cfg, client=client, approval_policy=policy)
 
     async def get_current_user(
@@ -219,7 +212,6 @@ def create_app(
     async def health() -> dict[str, Any]:
         return {
             "status": "ok",
-            "allow_demo_mode": cfg.allow_demo_mode,
             "has_llm_key": bool(cfg.llm_api_key),
             "llm_model": cfg.llm_model,
             "sandbox_backend": cfg.sandbox_backend,
@@ -243,7 +235,6 @@ def create_app(
         return {
             "token": jwt_token,
             "user": user.to_public_dict(),
-            "quota": auth_store.get_quota_status(user).to_dict(),
         }
 
     @app.post("/api/auth/login")
@@ -256,19 +247,6 @@ def create_app(
         return {
             "token": jwt_token,
             "user": user.to_public_dict(),
-            "quota": auth_store.get_quota_status(user).to_dict(),
-        }
-
-    @app.post("/api/auth/demo")
-    async def demo_login() -> dict[str, Any]:
-        if not cfg.allow_demo_mode:
-            raise HTTPException(status_code=403, detail="当前未开放演示体验账号。")
-        user = auth_store.get_or_create_demo_user()
-        jwt_token = create_jwt({"sub": user.user_id, "username": user.username}, cfg.jwt_secret, cfg.jwt_expire_hours)
-        return {
-            "token": jwt_token,
-            "user": user.to_public_dict(),
-            "quota": auth_store.get_quota_status(user).to_dict(),
         }
 
     @app.post("/api/auth/desktop")
@@ -280,14 +258,12 @@ def create_app(
         return {
             "token": jwt_token,
             "user": user.to_public_dict(),
-            "quota": auth_store.get_quota_status(user).to_dict(),
         }
 
     @app.get("/api/auth/me")
     async def auth_me(user: UserRecord = Depends(get_current_user)) -> dict[str, Any]:
         return {
             "user": user.to_public_dict(),
-            "quota": auth_store.get_quota_status(user).to_dict(),
         }
 
     # === User Model Settings (Desktop & BYOK) ===
@@ -402,6 +378,9 @@ def create_app(
         if body:
             if body.course_name:
                 state.project_meta.course_name = body.course_name.strip()
+            if body.discipline:
+                state.project_meta.discipline = body.discipline
+                state.project_meta.discipline_confirmed = body.discipline_confirmed or True
             if body.scenario:
                 state.mark_skill_loaded(body.scenario)
             session_store.save_state(state, user_id=user.user_id)
@@ -456,6 +435,22 @@ def create_app(
         policy = get_policy(session_id)
         policy.set_mode(body.mode)
         return {"ok": True, "approval_mode": policy.mode}
+
+    @app.patch("/api/sessions/{session_id}/discipline")
+    async def update_discipline(
+        session_id: str,
+        body: DisciplineBody,
+        user: UserRecord = Depends(get_current_user),
+    ) -> dict[str, Any]:
+        state = session_store.load_state(session_id, user_id=user.user_id)
+        if state is None:
+            raise HTTPException(status_code=404, detail="会话不存在或无权访问。")
+        state.project_meta.discipline = body.discipline
+        state.project_meta.discipline_confirmed = bool(body.discipline and body.confirmed)
+        if body.course_name is not None:
+            state.project_meta.course_name = body.course_name.strip()
+        session_store.save_state(state, user_id=user.user_id)
+        return {"ok": True, "state": state.model_dump()}
 
     # === File Uploads & Artifacts ===
     @app.post("/api/sessions/{session_id}/files")
@@ -521,22 +516,13 @@ def create_app(
         if state is None:
             raise HTTPException(status_code=404, detail="会话不存在或无权访问。")
 
-        try:
-            quota = auth_store.check_and_consume(user, action="chat")
-        except RateLimitError as exc:
-            raise HTTPException(
-                status_code=status.HTTP_429_TOO_MANY_REQUESTS,
-                detail=str(exc),
-                headers={"Retry-After": str(exc.retry_after_sec)},
-            ) from exc
-        except QuotaExceededError as exc:
-            raise HTTPException(status_code=status.HTTP_429_TOO_MANY_REQUESTS, detail=str(exc)) from exc
-
         effective_cfg, _ = resolve_user_cfg(user)
-        use_demo = body.demo_mode or (
-            not effective_cfg.llm_api_key and cfg.allow_demo_mode and llm_client_factory is None
-        )
-        agent = build_agent(session_id, demo_mode=use_demo, effective_cfg=effective_cfg)
+        if not effective_cfg.llm_api_key and llm_client_factory is None:
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail="尚未配置大模型 API Key，请先点击右上角「模型设置」填写你的 API Key 后再开始写作。",
+            )
+        agent = build_agent(session_id, effective_cfg=effective_cfg)
 
         queue: asyncio.Queue[str | None] = asyncio.Queue()
 
@@ -627,7 +613,7 @@ def create_app(
 
         async def _runner() -> None:
             try:
-                await queue.put(_sse_pack("meta", {"session_id": session_id, "demo_mode": use_demo, "quota": quota.to_dict()}))
+                await queue.put(_sse_pack("meta", {"session_id": session_id}))
                 turn = await agent.chat(
                     body.message,
                     session_id=session_id,
@@ -645,7 +631,6 @@ def create_app(
                             "reply": turn.reply,
                             "state": turn.state.model_dump(),
                             "artifacts": _list_session_artifacts(cfg, session_id),
-                            "quota": auth_store.get_quota_status(user).to_dict(),
                         },
                     )
                 )

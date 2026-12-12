@@ -11,7 +11,6 @@ import {
 import type {
   AuthUser,
   ModelSettingsInfo,
-  QuotaStatus,
   ScenarioType,
   SessionListItem,
   UploadedFileItem,
@@ -20,7 +19,6 @@ import { SCENARIO_LABELS } from "../types";
 
 interface Props {
   user: AuthUser;
-  quota: QuotaStatus | null;
   desktopMode?: boolean;
   modelSettings?: ModelSettingsInfo | null;
   sessions: SessionListItem[];
@@ -50,7 +48,6 @@ function formatSize(bytes: number): string {
 
 export function Sidebar({
   user,
-  quota,
   desktopMode,
   modelSettings,
   sessions,
@@ -65,7 +62,6 @@ export function Sidebar({
   onLogout,
 }: Props) {
   const fileInputRef = useRef<HTMLInputElement | null>(null);
-  const usedPct = quota && quota.daily_limit > 0 ? Math.min(100, (quota.daily_used / quota.daily_limit) * 100) : 0;
 
   return (
     <aside className="glass-panel flex h-full w-[272px] shrink-0 flex-col border-y-0 border-l-0">
@@ -200,9 +196,9 @@ export function Sidebar({
         )}
       </div>
 
-      {/* Student Profile & Daily Quota / Desktop Model Status */}
+      {/* Student Profile & Model API Key Status */}
       <div className="border-t border-violet-100/80 bg-white/55 px-4 py-3">
-        {desktopMode ? (
+        {onOpenSettings && (
           <button
             type="button"
             onClick={onOpenSettings}
@@ -217,28 +213,11 @@ export function Sidebar({
               <span className="truncate font-medium text-slate-700">
                 {modelSettings?.has_effective_api_key
                   ? modelSettings.llm_model
-                  : "自定义填写 API Key"}
+                  : "配置模型与 API Key"}
               </span>
             </span>
             <KeyRound className="ml-2 h-3.5 w-3.5 shrink-0 text-violet-500" />
           </button>
-        ) : (
-          quota && (
-            <div className="mb-2.5">
-              <div className="mb-1 flex items-center justify-between text-[11px]">
-                <span className="text-slate-500">今日写作额度</span>
-                <span className="font-mono font-medium text-violet-700">
-                  {quota.daily_used} / {quota.daily_limit}
-                </span>
-              </div>
-              <div className="h-1.5 overflow-hidden rounded-full bg-violet-100">
-                <div
-                  className="brand-gradient-bg h-full rounded-full transition-all duration-300"
-                  style={{ width: `${usedPct}%` }}
-                />
-              </div>
-            </div>
-          )
         )}
 
         <div className="flex items-center justify-between gap-2">
@@ -253,7 +232,7 @@ export function Sidebar({
               <div className="truncate text-[10px] text-slate-400">
                 {desktopMode
                   ? "本地数据隐私保存"
-                  : user.student_id || (user.role === "demo" ? "演示体验账号" : "本科生账号")}
+                  : user.student_id || "本科生账号"}
               </div>
             </div>
           </div>

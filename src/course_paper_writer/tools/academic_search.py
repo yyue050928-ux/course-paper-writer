@@ -290,9 +290,9 @@ async def search_academic_literature(
     selected = sources or ["openalex", "crossref"]
     headers = {
         "User-Agent": (
-            f"course-paper-writer/0.1 (mailto:{contact_email})"
+            f"course-paper-writer/0.2 (mailto:{contact_email})"
             if contact_email
-            else "course-paper-writer/0.1"
+            else "course-paper-writer/0.2"
         )
     }
 

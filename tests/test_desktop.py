@@ -27,7 +27,6 @@ def base_settings(tmp_path: Path) -> Settings:
         data_dir=tmp_path / "data",
         jwt_secret="desktop-unit-test-secret-2026",
         sandbox_backend="local",
-        allow_demo_mode=True,
         desktop_mode=False,
         allow_user_api_keys=True,
     )

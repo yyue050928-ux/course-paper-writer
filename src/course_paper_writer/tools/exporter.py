@@ -167,6 +167,46 @@ def _markdown_to_ctex(markdown_text: str) -> str:
     )
 
 
+_PREFLIGHT_CLICHES: tuple[str, ...] = (
+    "随着科技的飞速发展",
+    "赋能",
+    "打造闭环",
+    "具有重要意义",
+    "一句话总结",
+    "完美解决了所有问题",
+)
+
+
+def run_export_preflight(markdown_text: str, target_format: str) -> list[str]:
+    """Run deterministic pre-delivery checks (placeholders, LaTeX refs, caption style, privacy, AI clichés)."""
+    warnings: list[str] = []
+
+    placeholders = re.findall(r"\[待(?:补充|填入|实测)[^\]]*\]", markdown_text)
+    if placeholders:
+        warnings.append(f"正文仍含 {len(placeholders)} 处未关闭占位符（如 `{placeholders[0]}`），交稿前请补齐。")
+
+    if re.search(r"(?:^|\n)\s*(?:图|表)\s*\d+(?:[-.]\d+)?\s*[:：]", markdown_text):
+        warnings.append("检测到中文图表标题后带冒号（如 `图 1:`），规范学术/数模排版建议改为空格（`图 1 标题`）。")
+
+    hit_cliches = [c for c in _PREFLIGHT_CLICHES if c in markdown_text]
+    if hit_cliches:
+        warnings.append(f"检测到高频 AI 套话：{', '.join(hit_cliches[:4])}，建议替换为基于数据/机理的具体表达。")
+
+    if re.search(r"(?<!\d)1[3-9]\d{9}(?!\d)", markdown_text):
+        warnings.append("检测到疑似真实 11 位手机号，提交盲审/公开作业前建议改为 `[手机号]` 占位符。")
+
+    if target_format == "tex":
+        labels = set(re.findall(r"\\label\{([^}]+)\}", markdown_text))
+        refs = set(re.findall(r"\\(?:eq)?ref\{([^}]+)\}", markdown_text))
+        missing_labels = sorted(refs - labels)
+        if missing_labels:
+            warnings.append(f"LaTeX 交叉引用存在未定义标签：{', '.join(missing_labels[:5])}。")
+        if "\\begin{thebibliography}" in markdown_text and "\\bibliography{" in markdown_text:
+            warnings.append("同时检测到 inline `thebibliography` 与 `\\bibliography{}`，请保留单一参考文献模式。")
+
+    return warnings
+
+
 def export_document(
     *,
     source_markdown: str,
@@ -196,6 +236,7 @@ def export_document(
         }
 
     md_text = _load_markdown_content(source_markdown, allowed_roots)
+    preflight_warnings = run_export_preflight(md_text, target_format)
     tpl = Path(template_path).resolve() if template_path else None
     pandoc_bin = shutil.which("pandoc")
 
@@ -210,9 +251,21 @@ def export_document(
                 check=False,
             )
             if proc.returncode == 0:
-                return {"ok": True, "engine": "pandoc", "output_path": str(out_path), "citation_style": citation_style}
+                return {
+                    "ok": True,
+                    "engine": "pandoc",
+                    "output_path": str(out_path),
+                    "citation_style": citation_style,
+                    "preflight_warnings": preflight_warnings,
+                }
         out_path.write_text(_markdown_to_ctex(md_text), encoding="utf-8")
-        return {"ok": True, "engine": "native_ctex", "output_path": str(out_path), "citation_style": citation_style}
+        return {
+            "ok": True,
+            "engine": "native_ctex",
+            "output_path": str(out_path),
+            "citation_style": citation_style,
+            "preflight_warnings": preflight_warnings,
+        }
 
     if target_format == "docx":
         if pandoc_bin:
@@ -221,10 +274,22 @@ def export_document(
                 cmd.extend(["--reference-doc", str(tpl)])
             proc = subprocess.run(cmd, input=md_text, text=True, encoding="utf-8", capture_output=True, check=False)
             if proc.returncode == 0:
-                return {"ok": True, "engine": "pandoc", "output_path": str(out_path), "citation_style": citation_style}
+                return {
+                    "ok": True,
+                    "engine": "pandoc",
+                    "output_path": str(out_path),
+                    "citation_style": citation_style,
+                    "preflight_warnings": preflight_warnings,
+                }
         try:
             _export_docx_native(md_text, out_path, tpl)
-            return {"ok": True, "engine": "python-docx", "output_path": str(out_path), "citation_style": citation_style}
+            return {
+                "ok": True,
+                "engine": "python-docx",
+                "output_path": str(out_path),
+                "citation_style": citation_style,
+                "preflight_warnings": preflight_warnings,
+            }
         except ImportError:
             return {"ok": False, "error": "缺少 python-docx 且未检测到 pandoc，请安装 `pip install python-docx` 后重试。"}
 
@@ -243,7 +308,12 @@ def export_document(
             ]
             proc = subprocess.run(cmd, input=md_text, text=True, encoding="utf-8", capture_output=True, check=False)
             if proc.returncode == 0:
-                return {"ok": True, "engine": "pandoc+xelatex", "output_path": str(out_path)}
+                return {
+                    "ok": True,
+                    "engine": "pandoc+xelatex",
+                    "output_path": str(out_path),
+                    "preflight_warnings": preflight_warnings,
+                }
             return {"ok": False, "error": f"PDF 编译失败：{proc.stderr[:500]}"}
         return {
             "ok": False,

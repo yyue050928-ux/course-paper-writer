@@ -1,4 +1,4 @@
-"""API tests covering multi-user JWT auth, tenant isolation, quota/rate-limit, SSE interactive approvals, and Docker sandbox."""
+"""API tests covering multi-user JWT auth, tenant isolation, API key guard, SSE interactive approvals, and Docker sandbox."""
 
 from __future__ import annotations
 
@@ -6,16 +6,84 @@ import asyncio
 import json
 import socket
 from pathlib import Path
+from types import SimpleNamespace
 from typing import Any
 
 import httpx
 import pytest
 import uvicorn
 
-from course_paper_writer.cli import _build_offline_demo_client
 from course_paper_writer.config import Settings
 from course_paper_writer.server.api import create_app
 from course_paper_writer.tools.python_sandbox import build_docker_sandbox_command, run_python_sandbox
+
+
+def _make_mock_sse_client() -> Any:
+    """Test-only streaming LLM mock exercising tool approval, confirm_step, and token streaming."""
+
+    class _MockCompletions:
+        def __init__(self) -> None:
+            self.round = 0
+
+        async def create(self, **kwargs: Any) -> Any:
+            self.round += 1
+
+            async def _gen(chunks: list[Any]) -> Any:
+                for ch in chunks:
+                    await asyncio.sleep(0.005)
+                    yield ch
+
+            def _txt(tok: str) -> Any:
+                return SimpleNamespace(choices=[SimpleNamespace(delta=SimpleNamespace(content=tok, tool_calls=None))])
+
+            def _tc(idx: int, cid: str, name: str, args_str: str) -> Any:
+                return SimpleNamespace(
+                    choices=[
+                        SimpleNamespace(
+                            delta=SimpleNamespace(
+                                content=None,
+                                tool_calls=[
+                                    SimpleNamespace(
+                                        index=idx,
+                                        id=cid,
+                                        function=SimpleNamespace(name=name, arguments=args_str),
+                                    )
+                                ],
+                            )
+                        )
+                    ]
+                )
+
+            if self.round == 1:
+                return _gen(
+                    [
+                        _tc(0, "s1", "load_skill", '{"skill_name": "lab_report"}'),
+                        _tc(1, "s2", "python_sandbox", '{"purpose": "uncertainty", "code": "print(9.800)"}'),
+                    ]
+                )
+            if self.round == 2:
+                return _gen(
+                    [
+                        _tc(
+                            0,
+                            "s3",
+                            "confirm_step",
+                            json.dumps(
+                                {
+                                    "step_title": "确认实验报告大纲",
+                                    "summary": "大纲已就绪",
+                                    "options": ["确认大纲", "修改大纲"],
+                                },
+                                ensure_ascii=False,
+                            ),
+                        )
+                    ]
+                )
+            reply = "已完成实验计算与大纲确认。"
+            self.round = 0
+            return _gen([_txt(reply[i : i + 4]) for i in range(0, len(reply), 4)])
+
+    return SimpleNamespace(chat=SimpleNamespace(completions=_MockCompletions()))
 
 
 @pytest.fixture()
@@ -26,10 +94,7 @@ def server_settings(tmp_path: Path) -> Settings:
         llm_api_key="",
         data_dir=tmp_path / "data",
         jwt_secret="unit-test-super-secret-key-2026",
-        daily_turn_quota=3,
-        rate_limit_per_minute=2,
         sandbox_backend="local",
-        allow_demo_mode=True,
     )
     s.ensure_dirs()
     return s
@@ -62,7 +127,7 @@ def test_docker_sandbox_command_and_strict_enforcement(tmp_path: Path) -> None:
 
 
 def test_multi_user_auth_and_tenant_isolation(server_settings: Settings) -> None:
-    app = create_app(server_settings, llm_client_factory=_build_offline_demo_client)
+    app = create_app(server_settings)
 
     async def _run() -> None:
         transport = httpx.ASGITransport(app=app)
@@ -110,11 +175,24 @@ def test_multi_user_auth_and_tenant_isolation(server_settings: Settings) -> None
             assert detail_a.status_code == 200
             assert detail_a.json()["files"][0]["name"] == "pendulum.csv"
 
+            # Chatting without an API key must cleanly reject with 400 (no demo fallback)
+            no_key = await client.post(
+                f"/api/sessions/{sid_a}/chat",
+                json={"message": "开始写论文"},
+                headers=hdr_a,
+            )
+            assert no_key.status_code == 400
+            assert "API Key" in no_key.json()["detail"]
+
+            # Demo endpoint is completely removed
+            demo_resp = await client.post("/api/auth/demo")
+            assert demo_resp.status_code in (404, 405)
+
     asyncio.run(_run())
 
 
-def test_sse_streaming_with_interactive_approval_and_rate_limit(server_settings: Settings) -> None:
-    app = create_app(server_settings, llm_client_factory=_build_offline_demo_client)
+def test_sse_streaming_with_interactive_approval(server_settings: Settings) -> None:
+    app = create_app(server_settings, llm_client_factory=_make_mock_sse_client)
 
     async def _run() -> None:
         # Bind a real ephemeral localhost port so SSE chunks stream genuinely over HTTP/TCP
@@ -155,7 +233,7 @@ def test_sse_streaming_with_interactive_approval_and_rate_limit(server_settings:
                 async with client.stream(
                     "POST",
                     f"/api/sessions/{sid}/chat",
-                    json={"message": "处理单摆实验数据", "demo_mode": True},
+                    json={"message": "处理单摆实验数据"},
                     headers=headers,
                 ) as resp:
                     assert resp.status_code == 200
@@ -186,36 +264,7 @@ def test_sse_streaming_with_interactive_approval_and_rate_limit(server_settings:
                 assert "tool_approve_request" in seen_events
                 assert "confirm_step_request" in seen_events
                 assert "done" in seen_events
-                assert "离线演示模式" in "".join(tokens_acc)
-
-                # Verify rate limit triggers on 3rd turn within 1 minute (limit=2 in fixture)
-                await client.patch(f"/api/sessions/{sid}/mode", json={"mode": "auto"}, headers=headers)
-                async with client.stream(
-                    "POST",
-                    f"/api/sessions/{sid}/chat",
-                    json={"message": "继续", "demo_mode": True},
-                    headers=headers,
-                ) as r2:
-                    assert r2.status_code == 200
-                    ev = ""
-                    async for line in r2.aiter_lines():
-                        if line.startswith("event:"):
-                            ev = line[6:].strip()
-                        elif line.startswith("data:") and ev == "confirm_step_request":
-                            d = json.loads(line[5:].strip())
-                            await client.post(
-                                f"/api/approvals/{d['request_id']}",
-                                json={"confirmed": True, "selected_option": d["options"][0]},
-                                headers=headers,
-                            )
-
-                # 3rd turn within 60s must be blocked with HTTP 429!
-                r3 = await client.post(
-                    f"/api/sessions/{sid}/chat",
-                    json={"message": "再来一次", "demo_mode": True},
-                    headers=headers,
-                )
-                assert r3.status_code == 429
+                assert "已完成实验计算与大纲确认" in "".join(tokens_acc)
         finally:
             server.should_exit = True
             await srv_task

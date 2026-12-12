@@ -1,4 +1,4 @@
-"""Multi-user authentication (PBKDF2-SHA256 + HS256 JWT), daily quota, and sliding-window rate limiting."""
+"""Multi-user authentication (PBKDF2-SHA256 + HS256 JWT) and isolated per-user model settings."""
 
 from __future__ import annotations
 
@@ -23,18 +23,6 @@ class AuthError(Exception):
     """Authentication or registration failure."""
 
 
-class RateLimitError(Exception):
-    """Raised when per-minute request limit is exceeded."""
-
-    def __init__(self, message: str, retry_after_sec: int = 60) -> None:
-        super().__init__(message)
-        self.retry_after_sec = retry_after_sec
-
-
-class QuotaExceededError(Exception):
-    """Raised when daily turn quota is exhausted."""
-
-
 @dataclass(slots=True)
 class UserRecord:
     user_id: str
@@ -42,7 +30,6 @@ class UserRecord:
     student_id: str
     email: str
     role: str
-    daily_quota: int
     created_at: str
 
     def to_public_dict(self) -> dict[str, Any]:
@@ -52,26 +39,7 @@ class UserRecord:
             "student_id": self.student_id,
             "email": self.email,
             "role": self.role,
-            "daily_quota": self.daily_quota,
             "created_at": self.created_at,
-        }
-
-
-@dataclass(slots=True)
-class QuotaStatus:
-    daily_limit: int
-    daily_used: int
-    daily_remaining: int
-    per_minute_limit: int
-    minute_used: int
-
-    def to_dict(self) -> dict[str, int]:
-        return {
-            "daily_limit": self.daily_limit,
-            "daily_used": self.daily_used,
-            "daily_remaining": self.daily_remaining,
-            "per_minute_limit": self.per_minute_limit,
-            "minute_used": self.minute_used,
         }
 
 
@@ -156,13 +124,11 @@ def decode_jwt(token: str, secret: str) -> dict[str, Any]:
 
 
 class AuthStore:
-    """SQLite-backed multi-user store with daily quota and per-minute rate limiting."""
+    """SQLite-backed multi-user store and isolated per-user model settings."""
 
-    def __init__(self, db_path: Path, *, default_daily_quota: int = 40, per_minute_limit: int = 12) -> None:
+    def __init__(self, db_path: Path) -> None:
         self.db_path = Path(db_path)
         self.db_path.parent.mkdir(parents=True, exist_ok=True)
-        self.default_daily_quota = default_daily_quota
-        self.per_minute_limit = per_minute_limit
         self._init_db()
 
     def _connect(self) -> sqlite3.Connection:
@@ -181,15 +147,7 @@ class AuthStore:
                     email TEXT NOT NULL DEFAULT '',
                     password_hash TEXT NOT NULL,
                     role TEXT NOT NULL DEFAULT 'student',
-                    daily_quota INTEGER NOT NULL DEFAULT 40,
                     created_at TEXT NOT NULL
-                );
-                CREATE TABLE IF NOT EXISTS usage_logs (
-                    id INTEGER PRIMARY KEY AUTOINCREMENT,
-                    user_id TEXT NOT NULL,
-                    day_utc TEXT NOT NULL,
-                    created_ts REAL NOT NULL,
-                    action TEXT NOT NULL DEFAULT 'chat'
                 );
                 CREATE TABLE IF NOT EXISTS user_settings (
                     user_id TEXT PRIMARY KEY,
@@ -202,8 +160,6 @@ class AuthStore:
                     academic_contact_email TEXT NOT NULL DEFAULT '',
                     updated_at TEXT NOT NULL
                 );
-                CREATE INDEX IF NOT EXISTS idx_usage_user_day ON usage_logs(user_id, day_utc);
-                CREATE INDEX IF NOT EXISTS idx_usage_user_ts ON usage_logs(user_id, created_ts);
                 """
             )
 
@@ -215,7 +171,6 @@ class AuthStore:
         student_id: str = "",
         email: str = "",
         role: str = "student",
-        daily_quota: int | None = None,
     ) -> UserRecord:
         uname = username.strip()
         if not _USERNAME_RE.match(uname):
@@ -225,17 +180,16 @@ class AuthStore:
 
         uid = f"u_{uuid.uuid4().hex[:12]}"
         now = datetime.now(timezone.utc).isoformat()
-        quota = daily_quota if daily_quota is not None else self.default_daily_quota
         pw_hash = hash_password(password)
 
         try:
             with self._connect() as conn:
                 conn.execute(
                     """
-                    INSERT INTO users (user_id, username, student_id, email, password_hash, role, daily_quota, created_at)
-                    VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+                    INSERT INTO users (user_id, username, student_id, email, password_hash, role, created_at)
+                    VALUES (?, ?, ?, ?, ?, ?, ?)
                     """,
-                    (uid, uname, student_id.strip(), email.strip().lower(), pw_hash, role, quota, now),
+                    (uid, uname, student_id.strip(), email.strip().lower(), pw_hash, role, now),
                 )
         except sqlite3.IntegrityError as exc:
             raise AuthError(f"用户名 `{uname}` 已被注册。") from exc
@@ -246,7 +200,6 @@ class AuthStore:
             student_id=student_id.strip(),
             email=email.strip().lower(),
             role=role,
-            daily_quota=quota,
             created_at=now,
         )
 
@@ -266,20 +219,6 @@ class AuthStore:
             row = conn.execute("SELECT * FROM users WHERE user_id = ?", (user_id,)).fetchone()
         return self._row_to_user(row) if row else None
 
-    def get_or_create_demo_user(self) -> UserRecord:
-        with self._connect() as conn:
-            row = conn.execute("SELECT * FROM users WHERE username = 'demo_student'").fetchone()
-        if row:
-            return self._row_to_user(row)
-        return self.register_user(
-            username="demo_student",
-            password=secrets.token_urlsafe(16),
-            student_id="20260001",
-            email="demo@campus.edu",
-            role="demo",
-            daily_quota=200,
-        )
-
     def get_or_create_desktop_user(self) -> UserRecord:
         with self._connect() as conn:
             row = conn.execute("SELECT * FROM users WHERE username = 'desktop_student'").fetchone()
@@ -291,7 +230,6 @@ class AuthStore:
             student_id="桌面本地版",
             email="",
             role="desktop",
-            daily_quota=9999,
         )
 
     def get_user_settings(self, user_id: str) -> UserModelSettings:
@@ -384,73 +322,6 @@ class AuthStore:
             )
         return self.get_user_settings(user_id)
 
-    def get_quota_status(self, user: UserRecord) -> QuotaStatus:
-        today = datetime.now(timezone.utc).strftime("%Y-%m-%d")
-        now_ts = time.time()
-        window_start = now_ts - 60.0
-        with self._connect() as conn:
-            day_cnt = int(
-                conn.execute(
-                    "SELECT COUNT(*) FROM usage_logs WHERE user_id = ? AND day_utc = ?",
-                    (user.user_id, today),
-                ).fetchone()[0]
-            )
-            min_cnt = int(
-                conn.execute(
-                    "SELECT COUNT(*) FROM usage_logs WHERE user_id = ? AND created_ts >= ?",
-                    (user.user_id, window_start),
-                ).fetchone()[0]
-            )
-        return QuotaStatus(
-            daily_limit=user.daily_quota,
-            daily_used=day_cnt,
-            daily_remaining=max(0, user.daily_quota - day_cnt),
-            per_minute_limit=self.per_minute_limit,
-            minute_used=min_cnt,
-        )
-
-    def check_and_consume(self, user: UserRecord, action: str = "chat") -> QuotaStatus:
-        today = datetime.now(timezone.utc).strftime("%Y-%m-%d")
-        now_ts = time.time()
-        window_start = now_ts - 60.0
-
-        with self._connect() as conn:
-            min_cnt = int(
-                conn.execute(
-                    "SELECT COUNT(*) FROM usage_logs WHERE user_id = ? AND created_ts >= ?",
-                    (user.user_id, window_start),
-                ).fetchone()[0]
-            )
-            if min_cnt >= self.per_minute_limit:
-                raise RateLimitError(
-                    f"请求过于频繁（每分钟上限 {self.per_minute_limit} 次），请稍候再试。",
-                    retry_after_sec=30,
-                )
-
-            day_cnt = int(
-                conn.execute(
-                    "SELECT COUNT(*) FROM usage_logs WHERE user_id = ? AND day_utc = ?",
-                    (user.user_id, today),
-                ).fetchone()[0]
-            )
-            if day_cnt >= user.daily_quota:
-                raise QuotaExceededError(
-                    f"今日写作额度已用尽（{day_cnt}/{user.daily_quota} 次），明日 UTC 00:00 自动重置。"
-                )
-
-            conn.execute(
-                "INSERT INTO usage_logs (user_id, day_utc, created_ts, action) VALUES (?, ?, ?, ?)",
-                (user.user_id, today, now_ts, action),
-            )
-
-        return QuotaStatus(
-            daily_limit=user.daily_quota,
-            daily_used=day_cnt + 1,
-            daily_remaining=max(0, user.daily_quota - day_cnt - 1),
-            per_minute_limit=self.per_minute_limit,
-            minute_used=min_cnt + 1,
-        )
-
     @staticmethod
     def _row_to_user(row: sqlite3.Row) -> UserRecord:
         return UserRecord(
@@ -459,6 +330,5 @@ class AuthStore:
             student_id=row["student_id"],
             email=row["email"],
             role=row["role"],
-            daily_quota=int(row["daily_quota"]),
             created_at=row["created_at"],
         )

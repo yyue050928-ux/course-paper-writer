@@ -1,14 +1,13 @@
 import { useState } from "react";
-import { GraduationCap, Sparkles } from "lucide-react";
+import { GraduationCap } from "lucide-react";
 import { api, setStoredToken } from "../api";
-import type { AuthUser, QuotaStatus } from "../types";
+import type { AuthUser } from "../types";
 
 interface Props {
-  allowDemo: boolean;
-  onSuccess: (user: AuthUser, quota: QuotaStatus) => void;
+  onSuccess: (user: AuthUser) => void;
 }
 
-export function AuthModal({ allowDemo, onSuccess }: Props) {
+export function AuthModal({ onSuccess }: Props) {
   const [tab, setTab] = useState<"login" | "register">("login");
   const [username, setUsername] = useState("");
   const [password, setPassword] = useState("");
@@ -27,23 +26,9 @@ export function AuthModal({ allowDemo, onSuccess }: Props) {
           ? await api.login({ username, password })
           : await api.register({ username, password, student_id: studentId, email });
       setStoredToken(res.token);
-      onSuccess(res.user, res.quota);
+      onSuccess(res.user);
     } catch (err) {
       setError(err instanceof Error ? err.message : "操作失败");
-    } finally {
-      setLoading(false);
-    }
-  };
-
-  const handleDemo = async () => {
-    setError("");
-    setLoading(true);
-    try {
-      const res = await api.demoLogin();
-      setStoredToken(res.token);
-      onSuccess(res.user, res.quota);
-    } catch (err) {
-      setError(err instanceof Error ? err.message : "演示登录失败");
     } finally {
       setLoading(false);
     }
@@ -154,20 +139,6 @@ export function AuthModal({ allowDemo, onSuccess }: Props) {
             {loading ? "处理中…" : tab === "login" ? "进入写作工作台" : "创建学生账号"}
           </button>
         </form>
-
-        {allowDemo && (
-          <div className="mt-5 border-t border-violet-100 pt-4">
-            <button
-              type="button"
-              disabled={loading}
-              onClick={handleDemo}
-              className="flex w-full items-center justify-center gap-2 rounded-xl border border-pink-200/90 bg-gradient-to-r from-blue-50/80 via-violet-50/80 to-pink-50/80 py-2.5 text-xs font-semibold text-violet-700 transition hover:border-violet-300 hover:shadow-sm disabled:opacity-50"
-            >
-              <Sparkles className="h-3.5 w-3.5 text-pink-500" />
-              免注册 · 一键体验离线演示账号
-            </button>
-          </div>
-        )}
       </div>
     </div>
   );

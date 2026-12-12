@@ -1,0 +1,426 @@
+"""Automated tests for v0.2.0 two-layer academic workflow, data profiler, citation verifier, and plot QA."""
+
+from __future__ import annotations
+
+from pathlib import Path
+
+import pytest
+
+from course_paper_writer.approval import ApprovalPolicy
+from course_paper_writer.config import Settings
+from course_paper_writer.prompts import VALID_SKILLS, PromptManager
+from course_paper_writer.server.api import create_app
+from course_paper_writer.state import SessionState, SQLiteSessionStore
+from course_paper_writer.tools.data_profiler import profile_dataset
+from course_paper_writer.tools.exporter import export_document
+from course_paper_writer.tools.pptx_exporter import audit_pptx_deck, export_defense_pptx
+from course_paper_writer.tools.python_sandbox import run_python_sandbox
+from course_paper_writer.tools.ref_verifier import compare_reference_fields, parse_raw_citation
+
+
+@pytest.fixture()
+def v2_settings(tmp_path: Path) -> Settings:
+    project_root = Path(__file__).resolve().parents[1]
+    settings = Settings(
+        project_root=project_root,
+        llm_api_key="test-key",
+        data_dir=tmp_path / "data",
+    )
+    settings.ensure_dirs()
+    return settings
+
+
+def test_two_layer_eleven_skills_load_without_overwriting_scenario(v2_settings: Settings) -> None:
+    pm = PromptManager(v2_settings)
+    assert len(VALID_SKILLS) == 11
+
+    state = SessionState(session_id="s-v2-skills")
+    state.mark_skill_loaded("term_paper")
+    assert state.scenario == "term_paper"
+
+    for specialist in (
+        "data_viz_advisor",
+        "citation_verifier",
+        "anti_defensive_polish",
+        "rubric_peer_review",
+        "literature_card",
+        "diagram_architect",
+        "math_modeling",
+    ):
+        content = pm.load_skill_prompt(specialist)  # type: ignore[arg-type]
+        assert len(content) > 200
+        state.mark_skill_loaded(specialist)  # type: ignore[arg-type]
+
+    # Specialist skills stack on loaded_skills without overwriting the primary scenario
+    assert state.scenario == "term_paper"
+    assert len(state.loaded_skills) == 8
+
+    # Before discipline is confirmed, system prompt injects Pre-Creation Discipline Gate
+    prompt_before = pm.build_system_prompt(state)
+    assert "Pre-Creation Discipline Gate" in prompt_before
+    assert "Active Skill: literature_card" in prompt_before
+    assert "Active Skill: diagram_architect" in prompt_before
+    assert "Active Skill: math_modeling" in prompt_before
+
+    # Once discipline is confirmed, Active Discipline Profile replaces the gate
+    state.apply_patch(
+        {
+            "project_meta": {"course_name": "中国近代史纲要", "discipline": "humanities", "discipline_confirmed": True},
+            "terminology_ledger": [
+                {"canonical": "洋务运动", "first_use_definition": "19世纪60-90年代清政府自强求富运动", "variants_avoided": "自强运动"}
+            ],
+        }
+    )
+    prompt_after = pm.build_system_prompt(state)
+    assert "Active Discipline Profile（当前学科大类：文史哲法" in prompt_after
+    assert "Pre-Creation Discipline Gate" not in prompt_after
+    assert "洋务运动" in prompt_after
+
+
+def test_profile_dataset_small_n_guard_outliers_and_path_isolation(v2_settings: Settings, tmp_path: Path) -> None:
+    upload_dir = v2_settings.uploads_dir / "sess_prof"
+    upload_dir.mkdir(parents=True, exist_ok=True)
+
+    # Small grouped experiment (n=4 per group) should trigger P1 bar-chart block
+    csv_small = upload_dir / "lab_groups.csv"
+    csv_small.write_text(
+        "group,value\nA,1.79\nA,1.80\nA,1.78\nA,1.81\nB,1.92\nB,1.95\nB,1.91\nB,2.80\n",
+        encoding="utf-8",
+    )
+    res = profile_dataset(file_path="lab_groups.csv", allowed_roots=[upload_dir], group_by="group")
+    assert res["ok"] is True
+    assert res["row_count"] == 8
+    assert res["group_sample_sizes"] == {"A": 4, "B": 4}
+    assert any("n<10" in w for w in res["warnings"])
+    assert any("Stripplot" in r["recommended"] for r in res["chart_recommendations"])
+
+    # Read-only approval check in balanced confirm mode
+    assert ApprovalPolicy(mode="confirm").needs_approval("profile_dataset", {"file_path": "lab_groups.csv"}) is False
+
+    # Path traversal outside allowed_roots must be rejected
+    outside = tmp_path / "secret.csv"
+    outside.write_text("a,b\n1,2\n", encoding="utf-8")
+    blocked = profile_dataset(file_path=str(outside), allowed_roots=[upload_dir])
+    assert blocked["ok"] is False
+
+
+def test_reference_verifier_field_comparison_levels() -> None:
+    auth = {
+        "title": "Fair Scheduling in Modern Operating System Kernels",
+        "authors": ["Alice Zhang", "Bob Li", "Carol Wang", "David Chen"],
+        "year": 2024,
+        "venue": "ACM SIGOPS",
+        "volume": "58",
+        "issue": "2",
+        "pages": "12-25",
+        "doi": "10.1145/123456",
+    }
+
+    # 1. Exact match -> verified
+    ok = compare_reference_fields(
+        {
+            "title": "Fair Scheduling in Modern Operating System Kernels",
+            "authors": ["Alice Zhang", "Bob Li", "Carol Wang"],
+            "year": 2024,
+            "volume": "58",
+            "issue": "2",
+            "pages": "12-25",
+            "doi": "10.1145/123456",
+        },
+        auth,
+        match_source="crossref_doi",
+    )
+    assert ok["status"] == "verified"
+
+    # 2. DOI resolves to a completely different paper -> critical needs_fix
+    wrong_doi = compare_reference_fields(
+        {
+            "title": "Quantum Error Correction with Surface Codes",
+            "authors": ["Alice Zhang"],
+            "year": 2024,
+            "doi": "10.1145/123456",
+        },
+        auth,
+        match_source="crossref_doi",
+    )
+    assert wrong_doi["status"] == "needs_fix"
+    assert any("张冠李戴" in i["message"] for i in wrong_doi["critical_issues"])
+
+    # 3. Author order reversed & large page error -> critical needs_fix
+    bad_author_pages = compare_reference_fields(
+        {
+            "title": "Fair Scheduling in Modern Operating System Kernels",
+            "authors": ["Bob Li", "Alice Zhang"],
+            "year": 2024,
+            "pages": "100-120",
+        },
+        auth,
+        match_source="crossref_search",
+    )
+    assert bad_author_pages["status"] == "needs_fix"
+    fields = {i["field"] for i in bad_author_pages["critical_issues"]}
+    assert "authors" in fields and "pages" in fields
+
+    # 4. Volume-year 1-year drift + missing issue -> warning check_suggested
+    drift = compare_reference_fields(
+        {
+            "title": "Fair Scheduling in Modern Operating System Kernels",
+            "authors": ["Alice Zhang", "Bob Li", "Carol Wang"],
+            "year": 2023,
+            "volume": "58",
+            "pages": "12-25",
+            "doi": "10.1145/123456",
+        },
+        auth,
+        match_source="crossref_doi",
+    )
+    assert drift["status"] == "check_suggested"
+    assert {i["field"] for i in drift["warning_issues"]} >= {"year", "issue"}
+
+    # 5. DOI 404 with no title match -> needs_fix
+    doi_404 = compare_reference_fields({"doi": "10.9999/nonexistent"}, None, doi_not_found=True)
+    assert doi_404["status"] == "needs_fix"
+
+    # 6. No DOI and no match -> unverifiable
+    unv = compare_reference_fields({"title": "某高校内部实验讲义"}, None)
+    assert unv["status"] == "unverifiable"
+
+    # 7. Raw citation parser extracts DOI, year, volume/issue, pages
+    parsed = parse_raw_citation(
+        "[1] Zhang A, Li B. Fair Scheduling in Modern OS[J]. ACM SIGOPS, 2024, 58(2): 12-25. DOI: 10.1145/123456."
+    )
+    assert parsed["doi"] == "10.1145/123456"
+    assert parsed["year"] == 2024
+    assert parsed["volume"] == "58" and parsed["issue"] == "2"
+    assert parsed["pages"] == "12-25"
+
+
+def test_sandbox_builtin_plot_style_multipanel_and_layout_qa(v2_settings: Settings) -> None:
+    code = """
+import matplotlib.pyplot as plt
+import cpw_plot_style as cps
+
+info = cps.setup_academic_style(lang="zh", journal="course")
+fig, axes = plt.subplots(1, 2, figsize=(6.8, 3.2))
+axes[0].plot([1, 2, 3, 4], [1.7944, 1.7968, 1.7936, 1.7960], "o-", label="实测周期 T")
+axes[0].set_xlabel("测量序号")
+axes[0].set_ylabel("周期 T / s")
+axes[0].legend()
+axes[1].bar(["A组", "B组"], [9.80, 9.82], yerr=[0.02, 0.03], capsize=3)
+axes[1].set_xlabel("实验分组")
+axes[1].set_ylabel("重力加速度 g / (m·s⁻²)")
+cps.add_panel_labels(fig, style="paren")
+qa = cps.audit_figure(fig)
+saved = cps.save_figure_bundle(fig, "qa_multipanel", formats=("png", "svg"), grayscale_preview=True)
+print("FONT:", info["font"], "PANELS:", qa["panel_count"], "QA_OK:", qa["ok"], "SAVED:", len(saved))
+"""
+    res = run_python_sandbox(
+        code=code,
+        purpose="plotting",
+        sandbox_root=v2_settings.sandbox_dir,
+        session_id="sess_plot_qa",
+        timeout_sec=25,
+    )
+    assert res["ok"] is True, res.get("stderr")
+    assert "[FIGURE_QA]" in res["stdout"]
+    assert "PANELS: 2" in res["stdout"]
+    assert "QA_OK: True" in res["stdout"]
+    assert any(p.endswith("qa_multipanel.png") for p in res["generated_files"])
+    assert any(p.endswith("qa_multipanel.svg") for p in res["generated_files"])
+    assert any(p.endswith("qa_multipanel_grayscale.png") for p in res["generated_files"])
+    assert not any(p.endswith("cpw_plot_style.py") for p in res["generated_files"])
+
+
+def test_defense_pptx_exporter_and_xml_qa(v2_settings: Settings) -> None:
+    # First create a real PNG in sandbox to test aspect-ratio-preserving image embedding
+    sb_dir = v2_settings.sandbox_dir / "sess_pptx"
+    sb_dir.mkdir(parents=True, exist_ok=True)
+    chart_res = run_python_sandbox(
+        code="import matplotlib.pyplot as plt\nfig, ax = plt.subplots(figsize=(4,3))\nax.plot([1,2,3],[1,4,9])\nfig.savefig('demo_fig.png')\n",
+        purpose="plotting",
+        sandbox_root=v2_settings.sandbox_dir,
+        session_id="sess_pptx",
+    )
+    assert chart_res["ok"] is True
+
+    exports_dir = v2_settings.exports_dir / "sess_pptx"
+    slides = [
+        {
+            "title": "并发预约超卖问题源于缺少版本校验",
+            "layout": "claim_led",
+            "kicker": "01 研究背景与问题",
+            "lead_claim": "高并发预约下传统行锁易死锁，无锁写入导致重复分配。",
+            "bullets": ["实验台高峰时段 50 并发请求", "原方案未加版本号出现超约"],
+            "takeaway": "引入数据库联合唯一索引与乐观锁消除并发超约",
+            "speaker_notes": "各位老师，先汇报我们解决的核心工程痛点，预计用时 45 秒。",
+        },
+        {
+            "title": "三套并发控制方案对比验证乐观锁综合最优",
+            "layout": "comparison",
+            "kicker": "02 技术选型对比",
+            "table_headers": ["方案", "冲突率", "P95 延迟", "实现复杂度"],
+            "table_rows": [
+                ["无锁写入", "14.2%", "18 ms", "低"],
+                ["悲观行锁", "0%", "142 ms", "中"],
+                ["乐观锁+唯一索引", "0%", "31 ms", "中"],
+            ],
+            "takeaway": "在 0% 冲突前提下将 P95 延迟降低 78%",
+            "speaker_notes": "表内数据均来自压测脚本实测。",
+        },
+        {
+            "title": "核心预约状态机分为四步执行闭环",
+            "layout": "process",
+            "kicker": "03 系统流程",
+            "steps": [
+                {"step": "鉴权校验", "detail": "校验学号与预约配额"},
+                {"step": "读取版本", "detail": "查询当前设备 version"},
+                {"step": "CAS 更新", "detail": "带版本号原子写库"},
+                {"step": "审计落盘", "detail": "记录可追溯操作日志"},
+            ],
+            "speaker_notes": "流程四步对应后端四个服务方法。",
+        },
+        {
+            "title": "压测曲线证实吞吐量随并发平稳收敛",
+            "layout": "figure_dominant",
+            "kicker": "04 实测结果",
+            "lead_claim": "50 并发下零错误返回且内存占用稳定。",
+            "bullets": ["测试样本 n = 5 次独立压测", "图表来源于沙箱实算"],
+            "figure_path": "demo_fig.png",
+            "figure_caption": "图 1 并发吞吐趋势（独立测试 n=5）",
+            "speaker_notes": "左侧是实际跑出来的趋势图。",
+        },
+        {
+            "title": "结论与单机部署边界展望",
+            "layout": "summary",
+            "kicker": "05 总结",
+            "lead_claim": "系统已完成全部 6 项验收指标闭环。",
+            "bullets": ["适用场景：校内单机 MySQL 教务规模", "后续演进：跨校区可引入 Redis 分布式锁"],
+            "speaker_notes": "谢谢各位老师，请批评指正。",
+        },
+    ]
+
+    res = export_defense_pptx(
+        deck_title="高校实验室设备预约管理系统课程设计",
+        subtitle="《数据库系统原理》 · 工科课程设计答辩",
+        slides=slides,
+        output_path="defense_deck.pptx",
+        exports_dir=exports_dir,
+        allowed_roots=[sb_dir, exports_dir],
+    )
+    assert res["ok"] is True
+    assert res["slide_count"] == 6
+    assert "demo_fig.png" in res["embedded_figures"]
+    assert res["qa"]["ok"] is True
+    assert res["qa"]["notes_count"] == 6
+    assert res["qa"]["media_count"] == 1
+
+    # Overwrite guard must block second export unless overwrite_confirmed=True
+    blocked = export_defense_pptx(
+        deck_title="覆盖测试",
+        slides=slides[:2],
+        output_path="defense_deck.pptx",
+        exports_dir=exports_dir,
+        allowed_roots=[sb_dir],
+        overwrite_confirmed=False,
+    )
+    assert blocked["ok"] is False and blocked["needs_confirmation"] is True
+
+    # QA auditor detects AI cliché phrases on slides
+    cliche_res = export_defense_pptx(
+        deck_title="套话检测测试",
+        slides=[
+            {
+                "title": "一句话总结：本研究具有重要意义",
+                "layout": "claim_led",
+                "bullets": ["值得注意的是，未来可以进一步探索"],
+            },
+            {"title": "第二页", "layout": "summary", "bullets": ["正常要点"]},
+        ],
+        output_path="cliche_deck.pptx",
+        exports_dir=exports_dir,
+        allowed_roots=[sb_dir],
+    )
+    qa_codes = {f["code"] for f in cliche_res["qa"]["findings"]}
+    assert "ai_cliche_phrase" in qa_codes
+    assert audit_pptx_deck(Path(cliche_res["output_path"]))["slide_count"] == 3
+
+
+def test_export_preflight_warnings_and_discipline_api(v2_settings: Settings) -> None:
+    md = (
+        "# 实验报告\n\n"
+        "随着科技的飞速发展，本实验具有重要意义。\n\n"
+        "图 1: 单摆周期曲线，见 \\ref{fig:missing}。\n\n"
+        "第 5 组数据：[待补充：实测值]。\n"
+    )
+    res = export_document(
+        source_markdown=md,
+        target_format="tex",
+        output_path="preflight_test.tex",
+        exports_dir=v2_settings.exports_dir / "sess_pre",
+        allowed_roots=[v2_settings.project_root],
+    )
+    assert res["ok"] is True
+    joined = "\n".join(res["preflight_warnings"])
+    assert "未关闭占位符" in joined
+    assert "冒号" in joined
+    assert "高频 AI 套话" in joined
+    assert "fig:missing" in joined
+
+    # Test PATCH /api/sessions/{id}/discipline endpoint
+    from fastapi.testclient import TestClient
+
+    app = create_app(v2_settings)
+    with TestClient(app) as client:
+        reg = client.post(
+            "/api/auth/register",
+            json={"username": "econ_student", "password": "password123"},
+        ).json()
+        headers = {"Authorization": f"Bearer {reg['token']}"}
+        created = client.post("/api/sessions", json={"course_name": "微观经济学"}, headers=headers).json()
+        sid = created["session_id"]
+        assert created["state"]["project_meta"]["discipline"] == ""
+
+        patched = client.patch(
+            f"/api/sessions/{sid}/discipline",
+            json={"discipline": "econ_mgmt", "confirmed": True},
+            headers=headers,
+        )
+        assert patched.status_code == 200
+        body = patched.json()
+        assert body["state"]["project_meta"]["discipline"] == "econ_mgmt"
+        assert body["state"]["project_meta"]["discipline_confirmed"] is True
+
+
+def test_session_state_audit_gates_and_ref_verification_persistence(v2_settings: Settings) -> None:
+    store = SQLiteSessionStore(v2_settings.db_path)
+    state = store.get_or_create_state("sess_v2_audit")
+    state.apply_patch(
+        {
+            "stage": "auditing",
+            "rubric_items": [
+                {"criterion": "A/B类合成不确定度计算", "weight": "30%", "covered": True},
+                {"criterion": "系统误差方向性机理分析", "weight": "25%", "covered": False},
+            ],
+            "audit_gates": [
+                {"gate_id": "format_consistency", "status": "passed", "notes": "图表公式编号连续"},
+                {"gate_id": "logic", "status": "passed", "notes": "采分点已闭环"},
+                {"gate_id": "evidence_refs", "status": "warning", "notes": "1 条中文文献待人工复核"},
+            ],
+        }
+    )
+    state.add_reference(
+        formatted_citation="张三. 示例[J]. 2024.",
+        title="示例",
+        doi="10.1000/test",
+        verification_status="check_suggested",
+        verification_note="卷年与 DOI 年相差 1 年",
+    )
+    store.save_state(state)
+
+    reloaded = store.load_state("sess_v2_audit")
+    assert reloaded is not None
+    assert reloaded.stage == "auditing"
+    assert [g.gate_id for g in reloaded.audit_gates] == ["logic", "evidence_refs", "format_consistency"]
+    assert reloaded.audit_gates[0].label == "论证逻辑与采分闭环"
+    assert reloaded.verified_references[0].verification_status == "check_suggested"
+    assert len(reloaded.rubric_items) == 2

@@ -307,8 +307,10 @@ class CourseworkAgent:
                             }
                     else:
                         export_exists = False
-                        if fn_name == "document_exporter":
-                            export_exists = self.tools.preview_export_target(parsed_args, state.session_id).exists()
+                        if fn_name in ("document_exporter", "export_defense_pptx"):
+                            export_exists = self.tools.preview_export_target(
+                                parsed_args, state.session_id, tool_name=fn_name
+                            ).exists()
 
                         approved = True
                         if self.approval_policy.needs_approval(fn_name, parsed_args, export_target_exists=export_exists):
@@ -325,7 +327,7 @@ class CourseworkAgent:
                                     }
                                 if approved and decision.modified_args:
                                     parsed_args = {**parsed_args, **decision.modified_args}
-                                if approved and fn_name == "document_exporter" and export_exists:
+                                if approved and fn_name in ("document_exporter", "export_defense_pptx") and export_exists:
                                     parsed_args["overwrite_confirmed"] = True
 
                         if approved:

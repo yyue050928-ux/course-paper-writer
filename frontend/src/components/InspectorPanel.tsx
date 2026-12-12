@@ -8,23 +8,45 @@ import {
   Download,
   FileOutput,
   ListTree,
+  Presentation,
+  ShieldCheck,
+  X,
 } from "lucide-react";
 import { api } from "../api";
-import type { ArtifactItem, SessionState } from "../types";
+import type { ArtifactItem, AuditGateStatus, SessionState, VerificationStatus } from "../types";
+import { DISCIPLINE_LABELS } from "../types";
+
+const REF_BADGE_MAP: Record<VerificationStatus, { label: string; cls: string }> = {
+  verified: { label: "已核验", cls: "bg-teal-50 text-teal-700 ring-teal-200/80" },
+  check_suggested: { label: "需核对", cls: "bg-amber-50 text-amber-700 ring-amber-200/80" },
+  needs_fix: { label: "必修正", cls: "bg-rose-50 text-rose-700 ring-rose-200/80" },
+  unverifiable: { label: "待人工", cls: "bg-slate-100 text-slate-600 ring-slate-200/80" },
+  unverified: { label: "未核验", cls: "bg-slate-100 text-slate-500 ring-slate-200/80" },
+};
+
+const GATE_STYLE_MAP: Record<AuditGateStatus, { label: string; cls: string }> = {
+  passed: { label: "通过", cls: "bg-teal-50 text-teal-700" },
+  warning: { label: "留意", cls: "bg-amber-50 text-amber-700" },
+  failed: { label: "阻塞", cls: "bg-rose-50 text-rose-700" },
+  pending: { label: "待检", cls: "bg-slate-100 text-slate-500" },
+};
 
 interface Props {
   state: SessionState | null;
   artifacts: ArtifactItem[];
   onQuickPrompt: (prompt: string) => void;
+  onClose?: () => void;
 }
 
 type TabKey = "outline" | "refs" | "placeholders" | "artifacts";
 
-export function InspectorPanel({ state, artifacts, onQuickPrompt }: Props) {
+export function InspectorPanel({ state, artifacts, onQuickPrompt, onClose }: Props) {
   const [tab, setTab] = useState<TabKey>("outline");
   const [copiedIdx, setCopiedIdx] = useState<number | null>(null);
 
   const outlines = state?.outline_sections || [];
+  const rubrics = state?.rubric_items || [];
+  const auditGates = state?.audit_gates || [];
   const refs = state?.verified_references || [];
   const placeholders = state?.placeholders || [];
   const openPlaceholders = placeholders.filter((p) => !p.resolved).length;
@@ -43,13 +65,30 @@ export function InspectorPanel({ state, artifacts, onQuickPrompt }: Props) {
     <aside className="glass-panel flex h-full w-[316px] shrink-0 flex-col border-y-0 border-r-0">
       {/* Header & Tabs */}
       <div className="border-b border-violet-100/80 px-4 pt-4 pb-3">
-        <div className="mb-3 flex items-center justify-between">
+        <div className="mb-3 flex items-center justify-between gap-2">
           <span className="text-xs font-semibold tracking-wide text-slate-800">一致性账本与产物</span>
-          {state?.project_meta.citation_style && (
-            <span className="rounded-full bg-violet-50 px-2 py-0.5 font-mono text-[10px] font-medium uppercase text-violet-600">
-              {state.project_meta.citation_style}
-            </span>
-          )}
+          <div className="flex items-center gap-1.5">
+            {state?.project_meta.discipline && (
+              <span className="rounded-full bg-blue-50 px-2 py-0.5 text-[10px] font-medium text-blue-600">
+                {DISCIPLINE_LABELS[state.project_meta.discipline]}
+              </span>
+            )}
+            {state?.project_meta.citation_style && (
+              <span className="rounded-full bg-violet-50 px-2 py-0.5 font-mono text-[10px] font-medium uppercase text-violet-600">
+                {state.project_meta.citation_style}
+              </span>
+            )}
+            {onClose && (
+              <button
+                type="button"
+                onClick={onClose}
+                className="rounded-lg p-1 text-slate-400 transition hover:bg-violet-50 hover:text-slate-700 xl:hidden"
+                title="关闭右侧面板"
+              >
+                <X className="h-3.5 w-3.5" />
+              </button>
+            )}
+          </div>
         </div>
 
         <div className="grid grid-cols-4 gap-1 rounded-xl bg-violet-50/70 p-1 text-[11px] font-medium">
@@ -137,6 +176,85 @@ export function InspectorPanel({ state, artifacts, onQuickPrompt }: Props) {
               </div>
             )}
 
+            {auditGates.length > 0 && (
+              <div>
+                <div className="mb-2 flex items-center justify-between text-[11px] font-semibold text-slate-500">
+                  <span>交稿前四轮门禁</span>
+                  <span className="font-mono text-[10px] text-violet-600">
+                    {auditGates.filter((g) => g.status === "passed").length}/{auditGates.length}
+                  </span>
+                </div>
+                <div className="space-y-1.5">
+                  {auditGates.map((gate) => {
+                    const st = GATE_STYLE_MAP[gate.status] || GATE_STYLE_MAP.pending;
+                    return (
+                      <div
+                        key={gate.gate_id}
+                        className="rounded-xl bg-white/85 px-2.5 py-2 text-[11px] ring-1 ring-violet-100"
+                      >
+                        <div className="flex items-center justify-between gap-2">
+                          <span className="font-medium text-slate-700">{gate.label || gate.gate_id}</span>
+                          <span className={`shrink-0 rounded-full px-2 py-0.5 text-[10px] font-medium ${st.cls}`}>
+                            {st.label}
+                          </span>
+                        </div>
+                        {gate.notes && (
+                          <p className="mt-1 text-[10px] leading-relaxed text-slate-500">{gate.notes}</p>
+                        )}
+                      </div>
+                    );
+                  })}
+                </div>
+              </div>
+            )}
+
+            {rubrics.length > 0 && (
+              <div>
+                <div className="mb-2 flex items-center justify-between text-[11px] font-semibold text-slate-500">
+                  <span>课程采分点对齐</span>
+                  <span className="font-mono text-[10px] text-blue-600">
+                    {rubrics.filter((r) => r.covered).length}/{rubrics.length}
+                  </span>
+                </div>
+                <div className="space-y-1">
+                  {rubrics.map((item, i) => (
+                    <div
+                      key={`${item.criterion}_${i}`}
+                      className="flex items-center justify-between gap-2 rounded-lg bg-white/80 px-2.5 py-1.5 text-[11px] ring-1 ring-violet-100"
+                    >
+                      <span className="truncate text-slate-700">{item.criterion}</span>
+                      <span
+                        className={`shrink-0 text-[10px] font-medium ${
+                          item.covered ? "text-teal-600" : "text-pink-500"
+                        }`}
+                      >
+                        {item.covered ? "已覆盖" : item.weight || "待补"}
+                      </span>
+                    </div>
+                  ))}
+                </div>
+              </div>
+            )}
+
+            {(state?.terminology_ledger?.length || 0) > 0 && (
+              <div>
+                <div className="mb-2 text-[11px] font-semibold text-slate-500">术语锁定账本</div>
+                <div className="space-y-1">
+                  {state!.terminology_ledger!.map((t) => (
+                    <div
+                      key={t.canonical}
+                      className="rounded-lg bg-white/80 px-2.5 py-1.5 text-[11px] ring-1 ring-violet-100"
+                    >
+                      <div className="font-semibold text-violet-700">{t.canonical}</div>
+                      {t.first_use_definition && (
+                        <div className="truncate text-[10px] text-slate-500">{t.first_use_definition}</div>
+                      )}
+                    </div>
+                  ))}
+                </div>
+              </div>
+            )}
+
             {(state?.symbol_table?.length || 0) > 0 && (
               <div>
                 <div className="mb-2 text-[11px] font-semibold text-slate-500">统一符号表</div>
@@ -169,8 +287,19 @@ export function InspectorPanel({ state, artifacts, onQuickPrompt }: Props) {
                   key={r.ref_index}
                   className="rounded-xl border border-violet-100/90 bg-white/85 p-3 text-xs shadow-2xs"
                 >
-                  <div className="mb-1 flex items-center justify-between">
-                    <span className="font-mono text-[11px] font-semibold text-blue-600">[{r.ref_index}]</span>
+                  <div className="mb-1 flex items-center justify-between gap-2">
+                    <div className="flex items-center gap-1.5">
+                      <span className="font-mono text-[11px] font-semibold text-blue-600">[{r.ref_index}]</span>
+                      {r.verification_status && (
+                        <span
+                          className={`rounded-full px-1.5 py-0.5 text-[9px] font-medium ring-1 ${
+                            (REF_BADGE_MAP[r.verification_status] || REF_BADGE_MAP.verified).cls
+                          }`}
+                        >
+                          {(REF_BADGE_MAP[r.verification_status] || REF_BADGE_MAP.verified).label}
+                        </span>
+                      )}
+                    </div>
                     <button
                       type="button"
                       onClick={() => copyRef(r.formatted_citation, r.ref_index)}
@@ -188,6 +317,11 @@ export function InspectorPanel({ state, artifacts, onQuickPrompt }: Props) {
                     </button>
                   </div>
                   <p className="text-[11px] leading-relaxed text-slate-700">{r.formatted_citation}</p>
+                  {r.verification_note && (
+                    <p className="mt-1 rounded-lg bg-amber-50/70 px-2 py-1 text-[10px] leading-relaxed text-amber-700">
+                      {r.verification_note}
+                    </p>
+                  )}
                 </div>
               ))
             )}
@@ -268,15 +402,39 @@ export function InspectorPanel({ state, artifacts, onQuickPrompt }: Props) {
         )}
       </div>
 
-      {/* Quick Export Footer */}
-      <div className="border-t border-violet-100/80 p-3">
+      {/* Quick Workflow & Export Footer */}
+      <div className="grid grid-cols-3 gap-1.5 border-t border-violet-100/80 p-3">
+        <button
+          type="button"
+          onClick={() =>
+            onQuickPrompt(
+              "请加载 rubric_peer_review 对当前文档执行四轮交稿门禁与 12 轴法医一致性终审，并更新审计门禁状态。"
+            )
+          }
+          className="flex items-center justify-center gap-1 rounded-xl border border-pink-200/80 bg-white/90 py-2 text-[11px] font-medium text-pink-600 transition hover:border-pink-300 hover:bg-pink-50/60"
+        >
+          <ShieldCheck className="h-3.5 w-3.5" />
+          终审
+        </button>
         <button
           type="button"
           onClick={() => onQuickPrompt("请把当前已完成的报告内容整理并导出为规范排版的 Word (.docx) 文档。")}
-          className="flex w-full items-center justify-center gap-1.5 rounded-xl border border-violet-200/90 bg-white/90 py-2 text-xs font-medium text-violet-700 transition hover:border-violet-300 hover:bg-violet-50/70"
+          className="flex items-center justify-center gap-1 rounded-xl border border-violet-200/90 bg-white/90 py-2 text-[11px] font-medium text-violet-700 transition hover:border-violet-300 hover:bg-violet-50/70"
         >
           <FileOutput className="h-3.5 w-3.5" />
-          一键请求导出 Word 定稿
+          Word
+        </button>
+        <button
+          type="button"
+          onClick={() =>
+            onQuickPrompt(
+              "请加载 polish_and_defense 并调用 export_defense_pptx，根据当前报告生成一份 8–10 页可编辑的 16:9 蓝紫粉白学术答辩 PPT（含演讲者备注与高质量版式节奏），并附 6 道高频追问 Q&A。"
+            )
+          }
+          className="flex items-center justify-center gap-1 rounded-xl border border-blue-200/90 bg-white/90 py-2 text-[11px] font-medium text-blue-600 transition hover:border-blue-300 hover:bg-blue-50/70"
+        >
+          <Presentation className="h-3.5 w-3.5" />
+          答辩PPT
         </button>
       </div>
     </aside>

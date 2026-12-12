@@ -2,9 +2,9 @@ import type {
   ApprovalMode,
   ArtifactItem,
   AuthUser,
+  DisciplineType,
   HealthInfo,
   ModelSettingsInfo,
-  QuotaStatus,
   SaveModelSettingsPayload,
   ScenarioType,
   SessionListItem,
@@ -53,28 +53,23 @@ export const api = {
   health: () => apiFetch<HealthInfo>("/api/health"),
 
   register: (payload: { username: string; password: string; student_id?: string; email?: string }) =>
-    apiFetch<{ token: string; user: AuthUser; quota: QuotaStatus }>("/api/auth/register", {
+    apiFetch<{ token: string; user: AuthUser }>("/api/auth/register", {
       method: "POST",
       body: JSON.stringify(payload),
     }),
 
   login: (payload: { username: string; password: string }) =>
-    apiFetch<{ token: string; user: AuthUser; quota: QuotaStatus }>("/api/auth/login", {
+    apiFetch<{ token: string; user: AuthUser }>("/api/auth/login", {
       method: "POST",
       body: JSON.stringify(payload),
     }),
 
-  demoLogin: () =>
-    apiFetch<{ token: string; user: AuthUser; quota: QuotaStatus }>("/api/auth/demo", {
-      method: "POST",
-    }),
-
   desktopLogin: () =>
-    apiFetch<{ token: string; user: AuthUser; quota: QuotaStatus }>("/api/auth/desktop", {
+    apiFetch<{ token: string; user: AuthUser }>("/api/auth/desktop", {
       method: "POST",
     }),
 
-  me: () => apiFetch<{ user: AuthUser; quota: QuotaStatus }>("/api/auth/me"),
+  me: () => apiFetch<{ user: AuthUser }>("/api/auth/me"),
 
   getSettings: () => apiFetch<ModelSettingsInfo>("/api/settings"),
 
@@ -92,7 +87,12 @@ export const api = {
 
   listSessions: () => apiFetch<{ sessions: SessionListItem[] }>("/api/sessions"),
 
-  createSession: (payload?: { course_name?: string; scenario?: ScenarioType | null }) =>
+  createSession: (payload?: {
+    course_name?: string;
+    discipline?: DisciplineType;
+    discipline_confirmed?: boolean;
+    scenario?: ScenarioType | null;
+  }) =>
     apiFetch<{ session_id: string; state: SessionState; approval_mode: ApprovalMode }>("/api/sessions", {
       method: "POST",
       body: JSON.stringify(payload || {}),
@@ -114,6 +114,15 @@ export const api = {
     apiFetch<{ ok: boolean; approval_mode: ApprovalMode }>(`/api/sessions/${sessionId}/mode`, {
       method: "PATCH",
       body: JSON.stringify({ mode }),
+    }),
+
+  setDiscipline: (
+    sessionId: string,
+    payload: { discipline: DisciplineType; course_name?: string; confirmed?: boolean }
+  ) =>
+    apiFetch<{ ok: boolean; state: SessionState }>(`/api/sessions/${sessionId}/discipline`, {
+      method: "PATCH",
+      body: JSON.stringify(payload),
     }),
 
   uploadFile: (sessionId: string, file: File) => {
@@ -148,7 +157,7 @@ export const api = {
 };
 
 export interface StreamHandlers {
-  onMeta?: (data: { session_id: string; demo_mode: boolean; quota: QuotaStatus }) => void;
+  onMeta?: (data: { session_id: string }) => void;
   onToken?: (text: string) => void;
   onToolApproveRequest?: (data: {
     request_id: string;
@@ -170,14 +179,13 @@ export interface StreamHandlers {
     reply: string;
     state: SessionState;
     artifacts: ArtifactItem[];
-    quota: QuotaStatus;
   }) => void;
   onError?: (message: string) => void;
 }
 
 export async function streamChat(
   sessionId: string,
-  payload: { message: string; demo_mode: boolean },
+  payload: { message: string },
   handlers: StreamHandlers,
   signal?: AbortSignal
 ): Promise<void> {
@@ -227,7 +235,7 @@ export async function streamChat(
 
     switch (eventName) {
       case "meta":
-        handlers.onMeta?.(parsed as unknown as { session_id: string; demo_mode: boolean; quota: QuotaStatus });
+        handlers.onMeta?.(parsed as unknown as { session_id: string });
         break;
       case "token":
         handlers.onToken?.(String(parsed.text || ""));
@@ -268,7 +276,6 @@ export async function streamChat(
             reply: string;
             state: SessionState;
             artifacts: ArtifactItem[];
-            quota: QuotaStatus;
           }
         );
         break;

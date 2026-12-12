@@ -13,6 +13,7 @@ READ_ONLY_TOOLS: frozenset[str] = frozenset(
     {
         "load_skill",
         "file_parser",
+        "profile_dataset",
         "update_session_state",
     }
 )
@@ -55,7 +56,11 @@ class ApprovalPolicy:
             return False
 
         # Overwriting an existing local document ALWAYS asks unless explicitly confirmed
-        if tool_name == "document_exporter" and export_target_exists and not args.get("overwrite_confirmed"):
+        if (
+            tool_name in ("document_exporter", "export_defense_pptx")
+            and export_target_exists
+            and not args.get("overwrite_confirmed")
+        ):
             return True
 
         if self.mode == "auto":

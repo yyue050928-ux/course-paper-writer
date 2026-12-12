@@ -27,7 +27,7 @@ def main() -> None:
     parser = argparse.ArgumentParser(description="Build Course Paper Writer desktop bundle.")
     parser.add_argument("--skip-frontend", action="store_true", help="Reuse existing frontend/dist.")
     parser.add_argument("--installer", action="store_true", help="Also build Windows Inno Setup installer if iscc exists.")
-    parser.add_argument("--version", default="0.1.0", help="Release version string for installer filename.")
+    parser.add_argument("--version", default="0.2.0", help="Release version string for installer filename.")
     args = parser.parse_args()
 
     if not args.skip_frontend:

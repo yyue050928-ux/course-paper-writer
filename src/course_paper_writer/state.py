@@ -12,18 +12,119 @@ from typing import Any, Literal
 from pydantic import BaseModel, Field
 
 ScenarioType = Literal["term_paper", "lab_report", "course_design", "polish_and_defense"]
+DisciplineType = Literal[
+    "",
+    "engineering",
+    "science",
+    "econ_mgmt",
+    "humanities",
+    "medical_interdisciplinary",
+]
+SpecialistSkillType = Literal[
+    "data_viz_advisor",
+    "citation_verifier",
+    "anti_defensive_polish",
+    "rubric_peer_review",
+    "literature_card",
+    "diagram_architect",
+    "math_modeling",
+]
+SkillName = Literal[
+    "term_paper",
+    "lab_report",
+    "course_design",
+    "polish_and_defense",
+    "data_viz_advisor",
+    "citation_verifier",
+    "anti_defensive_polish",
+    "rubric_peer_review",
+    "literature_card",
+    "diagram_architect",
+    "math_modeling",
+]
 StageType = Literal["intake", "grounding", "outline_review", "drafting", "auditing", "delivered"]
 CitationStyle = Literal["gbt7714", "apa", "ieee"]
+VerificationStatus = Literal["unverified", "verified", "check_suggested", "needs_fix", "unverifiable"]
+AuditGateId = Literal["logic", "evidence_refs", "narrative_deai", "format_consistency"]
+AuditGateStatus = Literal["pending", "passed", "warning", "failed"]
+
+PRIMARY_SCENARIOS: frozenset[str] = frozenset(
+    {"term_paper", "lab_report", "course_design", "polish_and_defense"}
+)
+
+DISCIPLINE_LABELS: dict[str, str] = {
+    "engineering": "工科",
+    "science": "理科",
+    "econ_mgmt": "经管社科",
+    "humanities": "文史哲法",
+    "medical_interdisciplinary": "医农交叉 / 通识",
+}
+
+DISCIPLINE_DEFAULT_CITATION: dict[str, CitationStyle] = {
+    "engineering": "gbt7714",
+    "science": "gbt7714",
+    "econ_mgmt": "gbt7714",
+    "humanities": "gbt7714",
+    "medical_interdisciplinary": "gbt7714",
+}
+
+DISCIPLINE_BRIEFS: dict[str, str] = {
+    "engineering": (
+        "【工科定制规范（计算机 / 电子 / 机械 / 自动化 / 土木 / 化工）】\n"
+        "- 结构重心：问题痛点与量化指标 → 多方案技术选型对比表 → 总体架构与核心模块设计 → 实现/消融/压测验证 → 需求↔测试逐条闭环。\n"
+        "- 图表与技能偏好：优先 `diagram_architect`（系统架构图、时序图、E-R 图、状态机，严格剔除 Logger/ConfigParser 等无关工程脚手架，锚定真实源码/器件）与 `data_viz_advisor`（性能基准/消融对比多面板图）；涉及算法优化或规划建模时叠加 `math_modeling`。\n"
+        "- 审校重点：零脑补未实现模块或虚假 QPS、代码/表/接口名称与实测完全一致、真实排错复盘与安全/性能边界。"
+    ),
+    "science": (
+        "【理科定制规范（数学 / 物理 / 化学 / 生物 / 统计 / 地学 / 材料基础研究）】\n"
+        "- 结构重心：科学问题与假设 → 机理/数学公式严格推导（锁定符号与量纲） → 实验设计/独立重复与对照 → 统计推断或 A/B 类合成不确定度实算 → 方向性误差物理归因与机理讨论。\n"
+        "- 图表与技能偏好：优先 `data_viz_advisor`（先 `profile_dataset` 剖析，严禁小样本裸均值柱，多面板按推断角色递进并做灰度校验）与 `math_modeling`（公式推导与灵敏度检验）；文献综述叠加 `literature_card`。\n"
+        "- 审校重点：区分独立实验单元 n 与技术重复、有效数字与不确定度末位对齐、严格区分 SD/SEM/95% CI 与预测区间/置信区间。"
+    ),
+    "econ_mgmt": (
+        "【经管社科定制规范（经济 / 管理 / 金融 / 会计 / 公共管理 / 社会学 / 心理）】\n"
+        "- 结构重心：现实议题与研究缺口 → 课程理论模型与研究假设 → 样本/数据来源、变量定义表与实证/案例框架 → 核心结果（三线回归/描述统计表）与稳健性/异质性检验 → 机制阐释与可落地政策/管理建议。\n"
+        "- 图表与技能偏好：优先 `literature_card`（按流派建对比表）与 `data_viz_advisor`（三线表 + 规范分布/趋势图，严禁将相关性夸大为因果性）；涉及评价/预测/博弈/运筹时叠加 `math_modeling`。\n"
+        "- 审校重点：紧扣教材理论框架、明确样本偏差与内生性/适用边界、禁止空喊口号式对策，每条建议须对应实证/案例发现。"
+    ),
+    "humanities": (
+        "【文史哲法定制规范（文学 / 历史 / 哲学 / 法学 / 思政 / 新闻传播 / 艺术）】\n"
+        "- 结构重心：核心议题与学术史脉络 → 一手文献/史料/法条/经典文本细读 → 多维思辨与正反观点交锋 → 反例检视与立论边界 → 总结升华。\n"
+        "- 图表与技能偏好：优先 `literature_card`（严格区分原始史料/作者原话 vs 本人 `[分析]` 评述，保留精准页码/章节溯源）与 `diagram_architect`（思想演进时间线、概念关系图，**切忌强行硬凑无关统计图**）。\n"
+        "- 审校重点：一手史料/法条与学术引文忠实核验（`citation_verifier`）、核心概念定义前后唯一（术语账本）、论证克制严谨、禁用空心抒情与绝对化断言。"
+    ),
+    "medical_interdisciplinary": (
+        "【医农交叉 / 通识定制规范（医学 / 农学 / 交叉学科 / 通识课）】\n"
+        "- 结构重心：跨学科议题背景 → 多维视角与理论整合 → 真实数据/病例/案例交叉证据链 → 伦理合规与数据来源边界 → 综合结论。\n"
+        "- 图表与技能偏好：按具体任务灵活组合 `literature_card`、`data_viz_advisor` 与 `diagram_architect`；涉及临床/人体/公共数据时强化脱敏、样本代表性与数据可用性声明。\n"
+        "- 审校重点：跨学科术语口径前后锁定、严禁过度外推因果或临床疗效、数据来源与伦理限制透明披露。"
+    ),
+}
+
+DEFAULT_AUDIT_GATE_LABELS: dict[AuditGateId, str] = {
+    "logic": "论证逻辑与采分闭环",
+    "evidence_refs": "数据真实与引文核验",
+    "narrative_deai": "反防御叙事与去AI味",
+    "format_consistency": "符号图表与格式一致",
+}
 
 
 class ProjectMeta(BaseModel):
     course_name: str = ""
+    discipline: DisciplineType = ""
+    discipline_confirmed: bool = False
     major: str = ""
     title: str = ""
     target_word_count: int | None = Field(default=None, ge=100)
     citation_style: CitationStyle = "gbt7714"
     output_format: Literal["markdown", "latex", "docx"] = "markdown"
     language: Literal["zh-CN", "en-US"] = "zh-CN"
+
+
+class TerminologyEntry(BaseModel):
+    canonical: str
+    first_use_definition: str = ""
+    variants_avoided: str = ""
 
 
 class RubricItem(BaseModel):
@@ -61,6 +162,8 @@ class VerifiedReference(BaseModel):
     doi: str = ""
     formatted_citation: str
     source: Literal["academic_search", "user_upload", "web_standard"] = "academic_search"
+    verification_status: VerificationStatus = "verified"
+    verification_note: str = ""
 
 
 class PlaceholderItem(BaseModel):
@@ -70,24 +173,34 @@ class PlaceholderItem(BaseModel):
     resolved: bool = False
 
 
+class AuditGate(BaseModel):
+    gate_id: AuditGateId
+    label: str = ""
+    status: AuditGateStatus = "pending"
+    notes: str = ""
+
+
 class SessionState(BaseModel):
     """Global Consistency Ledger matching schemas/session_state.schema.json."""
 
     session_id: str = Field(default_factory=lambda: uuid.uuid4().hex[:12])
     scenario: ScenarioType | None = None
-    loaded_skills: list[ScenarioType] = Field(default_factory=list)
+    loaded_skills: list[SkillName] = Field(default_factory=list)
     stage: StageType = "intake"
     project_meta: ProjectMeta = Field(default_factory=ProjectMeta)
     rubric_items: list[RubricItem] = Field(default_factory=list)
     outline_sections: list[OutlineSection] = Field(default_factory=list)
     symbol_table: list[SymbolEntry] = Field(default_factory=list)
+    terminology_ledger: list[TerminologyEntry] = Field(default_factory=list)
     figure_table_registry: list[FigureTableEntry] = Field(default_factory=list)
     verified_references: list[VerifiedReference] = Field(default_factory=list)
     placeholders: list[PlaceholderItem] = Field(default_factory=list)
+    audit_gates: list[AuditGate] = Field(default_factory=list)
 
-    def mark_skill_loaded(self, skill_name: ScenarioType) -> None:
-        if self.scenario is None or skill_name != "polish_and_defense":
-            self.scenario = skill_name
+    def mark_skill_loaded(self, skill_name: SkillName) -> None:
+        if skill_name in PRIMARY_SCENARIOS:
+            if self.scenario is None or skill_name != "polish_and_defense":
+                self.scenario = skill_name  # type: ignore[assignment]
         if skill_name not in self.loaded_skills:
             self.loaded_skills.append(skill_name)
 
@@ -100,13 +213,20 @@ class SessionState(BaseModel):
         year: int | None = None,
         doi: str = "",
         source: Literal["academic_search", "user_upload", "web_standard"] = "academic_search",
+        verification_status: VerificationStatus = "verified",
+        verification_note: str = "",
     ) -> VerifiedReference:
         norm_doi = doi.strip().lower()
         norm_title = title.strip().lower()
         for existing in self.verified_references:
-            if norm_doi and existing.doi.strip().lower() == norm_doi:
-                return existing
-            if norm_title and existing.title.strip().lower() == norm_title:
+            if (norm_doi and existing.doi.strip().lower() == norm_doi) or (
+                norm_title and existing.title.strip().lower() == norm_title
+            ):
+                if formatted_citation:
+                    existing.formatted_citation = formatted_citation
+                existing.verification_status = verification_status
+                if verification_note:
+                    existing.verification_note = verification_note
                 return existing
 
         ref = VerifiedReference(
@@ -117,6 +237,8 @@ class SessionState(BaseModel):
             doi=doi,
             formatted_citation=formatted_citation,
             source=source,
+            verification_status=verification_status,
+            verification_note=verification_note,
         )
         self.verified_references.append(ref)
         return ref
@@ -150,6 +272,13 @@ class SessionState(BaseModel):
                 by_sym[entry.symbol] = entry
             self.symbol_table = list(by_sym.values())
 
+        if isinstance(patch.get("terminology_ledger"), list):
+            by_term = {t.canonical: t for t in self.terminology_ledger}
+            for item in patch["terminology_ledger"]:
+                entry = TerminologyEntry.model_validate(item)
+                by_term[entry.canonical] = entry
+            self.terminology_ledger = list(by_term.values())
+
         if isinstance(patch.get("figure_table_registry"), list):
             by_key = {(e.kind, e.number): e for e in self.figure_table_registry}
             for item in patch["figure_table_registry"]:
@@ -163,6 +292,16 @@ class SessionState(BaseModel):
                 entry = PlaceholderItem.model_validate(item)
                 by_pid[entry.placeholder_id] = entry
             self.placeholders = list(by_pid.values())
+
+        if isinstance(patch.get("audit_gates"), list):
+            by_gid = {g.gate_id: g for g in self.audit_gates}
+            for item in patch["audit_gates"]:
+                entry = AuditGate.model_validate(item)
+                if not entry.label:
+                    entry.label = DEFAULT_AUDIT_GATE_LABELS.get(entry.gate_id, entry.gate_id)
+                by_gid[entry.gate_id] = entry
+            order = ("logic", "evidence_refs", "narrative_deai", "format_consistency")
+            self.audit_gates = [by_gid[gid] for gid in order if gid in by_gid]
 
     def render_for_prompt(self) -> str:
         """Compact XML-wrapped ledger for system prompt injection."""
@@ -342,6 +481,7 @@ class SQLiteSessionStore:
                     "scenario": data.get("scenario"),
                     "stage": data.get("stage"),
                     "course_name": meta.get("course_name", ""),
+                    "discipline": meta.get("discipline", ""),
                     "title": meta.get("title", ""),
                     "updated_at": r["updated_at"],
                 }

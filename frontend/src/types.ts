@@ -4,6 +4,25 @@ export type ScenarioType =
   | "course_design"
   | "polish_and_defense";
 
+export type DisciplineType =
+  | ""
+  | "engineering"
+  | "science"
+  | "econ_mgmt"
+  | "humanities"
+  | "medical_interdisciplinary";
+
+export type SpecialistSkillType =
+  | "data_viz_advisor"
+  | "citation_verifier"
+  | "anti_defensive_polish"
+  | "rubric_peer_review"
+  | "literature_card"
+  | "diagram_architect"
+  | "math_modeling";
+
+export type SkillName = ScenarioType | SpecialistSkillType;
+
 export type StageType =
   | "intake"
   | "grounding"
@@ -11,6 +30,21 @@ export type StageType =
   | "drafting"
   | "auditing"
   | "delivered";
+
+export type VerificationStatus =
+  | "unverified"
+  | "verified"
+  | "check_suggested"
+  | "needs_fix"
+  | "unverifiable";
+
+export type AuditGateId =
+  | "logic"
+  | "evidence_refs"
+  | "narrative_deai"
+  | "format_consistency";
+
+export type AuditGateStatus = "pending" | "passed" | "warning" | "failed";
 
 export type ApprovalMode = "strict" | "confirm" | "auto";
 
@@ -20,21 +54,11 @@ export interface AuthUser {
   student_id: string;
   email: string;
   role: string;
-  daily_quota: number;
   created_at: string;
-}
-
-export interface QuotaStatus {
-  daily_limit: number;
-  daily_used: number;
-  daily_remaining: number;
-  per_minute_limit: number;
-  minute_used: number;
 }
 
 export interface HealthInfo {
   status: string;
-  allow_demo_mode: boolean;
   has_llm_key: boolean;
   llm_model: string;
   sandbox_backend: string;
@@ -71,12 +95,26 @@ export interface SaveModelSettingsPayload {
 
 export interface ProjectMeta {
   course_name: string;
+  discipline?: DisciplineType;
+  discipline_confirmed?: boolean;
   major: string;
   title: string;
   target_word_count?: number | null;
   citation_style: "gbt7714" | "apa" | "ieee";
   output_format: "markdown" | "latex" | "docx";
   language: "zh-CN" | "en-US";
+}
+
+export interface TerminologyEntry {
+  canonical: string;
+  first_use_definition?: string;
+  variants_avoided?: string;
+}
+
+export interface RubricItem {
+  criterion: string;
+  weight?: string;
+  covered: boolean;
 }
 
 export interface OutlineSection {
@@ -101,6 +139,8 @@ export interface VerifiedReference {
   doi: string;
   formatted_citation: string;
   source: "academic_search" | "user_upload" | "web_standard";
+  verification_status?: VerificationStatus;
+  verification_note?: string;
 }
 
 export interface PlaceholderItem {
@@ -110,16 +150,26 @@ export interface PlaceholderItem {
   resolved: boolean;
 }
 
+export interface AuditGate {
+  gate_id: AuditGateId;
+  label: string;
+  status: AuditGateStatus;
+  notes?: string;
+}
+
 export interface SessionState {
   session_id: string;
   scenario: ScenarioType | null;
-  loaded_skills: ScenarioType[];
+  loaded_skills: SkillName[];
   stage: StageType;
   project_meta: ProjectMeta;
+  rubric_items?: RubricItem[];
   outline_sections: OutlineSection[];
   symbol_table: SymbolEntry[];
+  terminology_ledger?: TerminologyEntry[];
   verified_references: VerifiedReference[];
   placeholders: PlaceholderItem[];
+  audit_gates?: AuditGate[];
 }
 
 export interface SessionListItem {
@@ -127,6 +177,7 @@ export interface SessionListItem {
   scenario: ScenarioType | null;
   stage: StageType;
   course_name: string;
+  discipline?: DisciplineType;
   title: string;
   updated_at: string;
 }
@@ -192,21 +243,63 @@ export const SCENARIO_LABELS: Record<ScenarioType, string> = {
   polish_and_defense: "润色与答辩",
 };
 
+export const DISCIPLINE_OPTIONS: ReadonlyArray<{
+  key: Exclude<DisciplineType, "">;
+  label: string;
+  hint: string;
+}> = [
+  { key: "engineering", label: "工科", hint: "计科 · 电子 · 机械" },
+  { key: "science", label: "理科", hint: "数理化生 · 实验" },
+  { key: "econ_mgmt", label: "经管社科", hint: "经管 · 实证 · 案例" },
+  { key: "humanities", label: "文史哲法", hint: "文史 · 哲法 · 思政" },
+  { key: "medical_interdisciplinary", label: "医农交叉", hint: "医农 · 通识交叉" },
+];
+
+export const DISCIPLINE_LABELS: Record<Exclude<DisciplineType, "">, string> = {
+  engineering: "工科",
+  science: "理科",
+  econ_mgmt: "经管社科",
+  humanities: "文史哲法",
+  medical_interdisciplinary: "医农交叉",
+};
+
+export const SPECIALIST_SKILL_LABELS: Record<SpecialistSkillType, string> = {
+  literature_card: "文献精读卡",
+  data_viz_advisor: "数据剖析与绘图",
+  diagram_architect: "架构/机理示意图",
+  math_modeling: "数学建模决策",
+  citation_verifier: "引文字段核验",
+  anti_defensive_polish: "反防御去 AI 味",
+  rubric_peer_review: "盲审与法医终审",
+};
+
+export const WORKFLOW_STAGES: ReadonlyArray<{ key: StageType; label: string }> = [
+  { key: "intake", label: "需求澄清" },
+  { key: "grounding", label: "资料核验" },
+  { key: "outline_review", label: "大纲确认" },
+  { key: "drafting", label: "分章撰写" },
+  { key: "auditing", label: "四轮终审" },
+  { key: "delivered", label: "规范交付" },
+];
+
 export const STAGE_LABELS: Record<StageType, string> = {
   intake: "需求澄清",
   grounding: "资料核验",
   outline_review: "大纲确认",
   drafting: "分章撰写",
-  auditing: "质量自检",
-  delivered: "已交付",
+  auditing: "四轮终审",
+  delivered: "规范交付",
 };
 
 export const TOOL_LABELS: Record<string, string> = {
-  load_skill: "加载场景规范",
+  load_skill: "加载技能规范",
   update_session_state: "同步状态账本",
   file_parser: "解析课程文档",
+  profile_dataset: "剖析数据与选图顾问",
   academic_search: "检索学术文献",
+  verify_references: "多源交叉核验引文",
   web_search: "检索技术标准",
   python_sandbox: "Python 计算与绘图",
   document_exporter: "导出格式化文档",
+  export_defense_pptx: "生成可编辑答辩 PPT",
 };

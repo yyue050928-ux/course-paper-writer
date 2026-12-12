@@ -281,7 +281,7 @@ export function SettingsModal({ open, initialSettings, onClose, onSaved }: Props
                   已继承环境默认 Key
                 </span>
               ) : (
-                <span className="text-[11px] text-pink-600">未配置（当前演示模式）</span>
+                <span className="text-[11px] text-pink-600">尚未配置，请填写下方 API Key</span>
               )}
             </div>
             <div className="relative">
@@ -442,7 +442,7 @@ export function SettingsModal({ open, initialSettings, onClose, onSaved }: Props
           <div className="flex items-start gap-2 rounded-xl bg-violet-50/70 px-3 py-2 text-[11px] leading-relaxed text-violet-700/90">
             <ShieldCheck className="mt-0.5 h-3.5 w-3.5 shrink-0 text-violet-500" />
             <span>
-              你的 API Key 仅存储在本地数据库（或当前账号独立配置）中，接口不会明文回传。不填 Key 也可继续使用「演示模式」体验界面与步骤审批。
+              你的 API Key 仅存储在本地数据库（或当前账号独立配置）中，接口不会明文回传，保存后即可连接对应大模型开始写作。
             </span>
           </div>
 

@@ -7,6 +7,7 @@ import {
   ChevronRight,
   Cpu,
   FlaskConical,
+  GraduationCap,
   Loader2,
   PanelRightClose,
   PanelRightOpen,
@@ -30,49 +31,178 @@ import type {
   ArtifactItem,
   AuthUser,
   ChatTurnItem,
+  DisciplineType,
   HealthInfo,
   ModelSettingsInfo,
-  QuotaStatus,
   ScenarioType,
   SessionListItem,
   SessionState,
+  SpecialistSkillType,
   ToolTraceItem,
   UploadedFileItem,
 } from "./types";
-import { SCENARIO_LABELS, STAGE_LABELS, TOOL_LABELS } from "./types";
+import {
+  DISCIPLINE_LABELS,
+  DISCIPLINE_OPTIONS,
+  SCENARIO_LABELS,
+  SPECIALIST_SKILL_LABELS,
+  STAGE_LABELS,
+  TOOL_LABELS,
+  WORKFLOW_STAGES,
+} from "./types";
 
-const STARTER_CARDS: Array<{
+interface StarterCardSpec {
   scenario: ScenarioType;
   title: string;
   desc: string;
   prompt: string;
   icon: typeof BookOpenText;
   accent: string;
-}> = [
+}
+
+function getStarterCards(discipline: DisciplineType): StarterCardSpec[] {
+  if (discipline === "humanities") {
+    return [
+      {
+        scenario: "term_paper",
+        title: "文史哲法专题论文",
+        desc: "一手文本/史料精读卡 · 区分原述与分析 · 学术史脉络图与严谨思辨论证",
+        prompt: "我需要撰写一篇 4500 字左右的文史哲法课程结课论文（学科：文史哲法），请先帮我确认具体课程、一手文献范围、核心论点与大纲。",
+        icon: BookOpenText,
+        accent: "from-blue-500/15 to-indigo-500/10 text-blue-600 ring-blue-200/70",
+      },
+      {
+        scenario: "term_paper",
+        title: "文献综述与学术史脉络",
+        desc: "多篇论文精读拆解 · 按流派构建对比表 · 引文多源核验与术语账本锁定",
+        prompt: "我准备围绕课程核心议题写一篇文献综述（学科：文史哲法），请加载 literature_card 先帮我梳理上传参考论文的证据链与学术史脉络。",
+        icon: FlaskConical,
+        accent: "from-violet-500/15 to-purple-500/10 text-violet-600 ring-violet-200/70",
+      },
+      {
+        scenario: "polish_and_defense",
+        title: "反防御精修与课堂汇报 PPT",
+        desc: "去空心抒情与 AI 套话 · 12 轴一致性对账 · 直出可编辑 16:9 答辩 PPT",
+        prompt: "请加载 anti_defensive_polish 与 polish_and_defense，帮我润色文史哲法课程论文初稿并规划一份简洁克制的课堂展示 PPT。",
+        icon: Cpu,
+        accent: "from-pink-500/15 to-rose-500/10 text-pink-600 ring-pink-200/70",
+      },
+    ];
+  }
+  if (discipline === "econ_mgmt") {
+    return [
+      {
+        scenario: "term_paper",
+        title: "经管实证 / 案例结课论文",
+        desc: "课件理论锚定 · 三线回归表与稳健性检验 · 严守相关性与因果边界",
+        prompt: "我需要撰写一篇 5000 字左右的经管社科课程结课论文（学科：经管社科），请先帮我确认课程理论框架、研究假设、实证/案例设计与大纲。",
+        icon: BookOpenText,
+        accent: "from-blue-500/15 to-indigo-500/10 text-blue-600 ring-blue-200/70",
+      },
+      {
+        scenario: "lab_report",
+        title: "计量 / 问卷数据分析报告",
+        desc: "先剖析样本量与缺失值 · 拦截误导图型 · Python 统计检验与规范可视化",
+        prompt: "我有一份经管社科课程的实证/调研数据表（学科：经管社科），请加载 data_viz_advisor 先剖析数据分布与异常值，再设计统计分析与三线表。",
+        icon: FlaskConical,
+        accent: "from-violet-500/15 to-purple-500/10 text-violet-600 ring-violet-200/70",
+      },
+      {
+        scenario: "course_design",
+        title: "商业建模 / 运筹评价课设",
+        desc: "AHP/TOPSIS/博弈/优化多模型对比 · 灵敏度检验与可落地管理对策",
+        prompt: "我正在做经管类综合评价/运筹决策课程设计（学科：经管社科），请加载 math_modeling 帮我完成问题拆解、多模型对比选型与求解方案规划。",
+        icon: Cpu,
+        accent: "from-pink-500/15 to-rose-500/10 text-pink-600 ring-pink-200/70",
+      },
+    ];
+  }
+  if (discipline === "science") {
+    return [
+      {
+        scenario: "lab_report",
+        title: "理化生实验与不确定度分析",
+        desc: "先剖析数据与独立样本 n · Python A/B 类不确定度实算 · 方向性物理误差归因",
+        prompt:
+          "这是我《大学物理》单摆测重力加速度的 4 组实测数据（摆长 L=0.800 m，50 次全振动时间：89.72 s, 89.84 s, 89.68 s, 89.80 s），请用 Python 精确计算周期、A 类不确定度和 g，并写出误差分析。",
+        icon: FlaskConical,
+        accent: "from-violet-500/15 to-purple-500/10 text-violet-600 ring-violet-200/70",
+      },
+      {
+        scenario: "term_paper",
+        title: "理科专题论文与数学建模",
+        desc: "机理推导与符号表锁定 · 多面板证据链出图 · 灰度验证与 LaTeX 规范预检",
+        prompt: "我需要撰写一篇理科课程结课论文/数学建模报告（学科：理科），请先帮我确认课程题目、核心推导/建模路线与论文大纲。",
+        icon: BookOpenText,
+        accent: "from-blue-500/15 to-indigo-500/10 text-blue-600 ring-blue-200/70",
+      },
+      {
+        scenario: "course_design",
+        title: "数值仿真与算法建模设计",
+        desc: "12 类问题拆解 · 精确/启发式多模型决策矩阵 · 灵敏度检验与四轮终审",
+        prompt: "我正在做理科数值仿真/数学建模大作业（学科：理科），请加载 math_modeling 先帮我拆解子问题并对比候选求解模型。",
+        icon: Cpu,
+        accent: "from-pink-500/15 to-rose-500/10 text-pink-600 ring-pink-200/70",
+      },
+    ];
+  }
+  return [
+    {
+      scenario: "term_paper",
+      title: "课程结课论文",
+      desc: "学科分流先行 · 文献精读与字段交叉核验 · 反防御主线分章撰写与四轮终审",
+      prompt: "我需要撰写一篇 4000 字左右的课程结课论文，请先向我确认具体课程与所属学科大类，再规划选题方向与论文大纲。",
+      icon: BookOpenText,
+      accent: "from-blue-500/15 to-indigo-500/10 text-blue-600 ring-blue-200/70",
+    },
+    {
+      scenario: "lab_report",
+      title: "实验报告与误差分析",
+      desc: "先剖析数据与样本量 n · 拦截错误图型 · Python 不确定度实算与多面板出图",
+      prompt:
+        "这是我《大学物理》单摆测重力加速度的 4 组实测数据（摆长 L=0.800 m，50 次全振动时间：89.72 s, 89.84 s, 89.68 s, 89.80 s），请用 Python 精确计算周期、A 类不确定度和 g，并写出误差分析。",
+      icon: FlaskConical,
+      accent: "from-violet-500/15 to-purple-500/10 text-violet-600 ring-violet-200/70",
+    },
+    {
+      scenario: "course_design",
+      title: "课程设计报告",
+      desc: "源码/SQL 语义锚定 · 多方案选型对比 · 学术架构示意图与需求↔测试闭环",
+      prompt: "我正在做《数据库系统原理》课程设计，题目是高校实验室设备预约管理系统（MySQL + Spring Boot + Vue），请先帮我规划 6000 字报告大纲、技术选型对比和总体架构图。",
+      icon: Cpu,
+      accent: "from-pink-500/15 to-rose-500/10 text-pink-600 ring-pink-200/70",
+    },
+  ];
+}
+
+const SPECIALIST_QUICK_ACTIONS: ReadonlyArray<{ label: string; prompt: string }> = [
   {
-    scenario: "term_paper",
-    title: "课程结课论文",
-    desc: "紧扣课件理论、检索真文献核验 DOI、先定大纲再分章撰写",
-    prompt: "我需要撰写一篇 4000 字左右的《操作系统》课程结课论文，请先帮我确认选题方向与论文大纲。",
-    icon: BookOpenText,
-    accent: "from-blue-500/15 to-indigo-500/10 text-blue-600 ring-blue-200/70",
+    label: "文献精读卡",
+    prompt: "请加载 literature_card，对我上传的参考论文建立严格溯源的文献精读卡（含痛点、方法拆解、证据链矩阵与[分析]批判审视）。",
   },
   {
-    scenario: "lab_report",
-    title: "实验报告与误差分析",
-    desc: "基于真实测量数据跑 Python 不确定度计算、绘图与误差机理剖析",
-    prompt:
-      "这是我《大学物理》单摆测重力加速度的 4 组实测数据（摆长 L=0.800 m，50 次全振动时间：89.72 s, 89.84 s, 89.68 s, 89.80 s），请用 Python 精确计算周期、A 类不确定度和 g，并写出误差分析。",
-    icon: FlaskConical,
-    accent: "from-violet-500/15 to-purple-500/10 text-violet-600 ring-violet-200/70",
+    label: "数据剖析 & 多面板绘图",
+    prompt: "请加载 data_viz_advisor，先剖析我上传的实验数据表（样本量 n、分布与异常值），再推荐最合适的图型并用 Python 绘制带对齐标签和灰度检查的科研图。",
   },
   {
-    scenario: "course_design",
-    title: "课程设计报告",
-    desc: "锚定你的源码/建表 SQL，产出方案对比、Mermaid 架构图与测试闭环",
-    prompt: "我正在做《数据库系统原理》课程设计，题目是高校实验室设备预约管理系统（MySQL + Spring Boot + Vue），请先帮我规划 6000 字报告大纲和总体架构图。",
-    icon: Cpu,
-    accent: "from-pink-500/15 to-rose-500/10 text-pink-600 ring-pink-200/70",
+    label: "学术架构 / 机理示意图",
+    prompt: "请加载 diagram_architect，基于我的源码/方法说明设计一张清晰克制的系统架构图或概念框架图（剔除无关工程脚手架，输出 Mermaid 或高清 SVG）。",
+  },
+  {
+    label: "数学建模选型",
+    prompt: "请加载 math_modeling，帮我拆解这道课程建模题的数学本质，并给出至少 2 个候选模型对比矩阵与适用边界：",
+  },
+  {
+    label: "引文多源核验",
+    prompt: "请加载 citation_verifier 并调用 verify_references，逐条核验以下参考文献的 DOI、作者顺序、年份与卷期页码：",
+  },
+  {
+    label: "反防御去 AI 味",
+    prompt: "请加载 anti_defensive_polish，按五层诊断重构以下初稿的主文叙事与讨论情态词，消除心虚表达与 AI 套话（不改真实数据）：",
+  },
+  {
+    label: "盲审终审 & 答辩 PPT",
+    prompt: "请加载 rubric_peer_review 与 polish_and_defense，执行四轮门禁与 12 轴一致性终审，并用 export_defense_pptx 生成可编辑答辩 PPT 与高频 Q&A。",
   },
 ];
 
@@ -127,7 +257,6 @@ function ToolTraceChip({ trace }: { trace: ToolTraceItem }) {
 export default function App() {
   const [health, setHealth] = useState<HealthInfo | null>(null);
   const [user, setUser] = useState<AuthUser | null>(null);
-  const [quota, setQuota] = useState<QuotaStatus | null>(null);
   const [authReady, setAuthReady] = useState(false);
 
   const [sessions, setSessions] = useState<SessionListItem[]>([]);
@@ -137,9 +266,9 @@ export default function App() {
   const [files, setFiles] = useState<UploadedFileItem[]>([]);
   const [artifacts, setArtifacts] = useState<ArtifactItem[]>([]);
   const [approvalMode, setApprovalMode] = useState<ApprovalMode>("confirm");
-  const [demoMode, setDemoMode] = useState(false);
   const [modelSettings, setModelSettings] = useState<ModelSettingsInfo | null>(null);
   const [showSettings, setShowSettings] = useState(false);
+  const [showDisciplineMenu, setShowDisciplineMenu] = useState(false);
   const [showInspector, setShowInspector] = useState(() =>
     typeof window !== "undefined" ? window.innerWidth >= 1180 : true
   );
@@ -192,9 +321,6 @@ export default function App() {
       try {
         healthInfo = await api.health();
         setHealth(healthInfo);
-        if (!healthInfo.has_llm_key && healthInfo.allow_demo_mode) {
-          setDemoMode(true);
-        }
       } catch {
         // backend may still be starting
       }
@@ -204,7 +330,6 @@ export default function App() {
         try {
           const me = await api.me();
           setUser(me.user);
-          setQuota(me.quota);
           loggedIn = true;
         } catch {
           setStoredToken("");
@@ -216,7 +341,6 @@ export default function App() {
           const desktopRes = await api.desktopLogin();
           setStoredToken(desktopRes.token);
           setUser(desktopRes.user);
-          setQuota(desktopRes.quota);
         } catch {
           // fallback to auth modal if desktop login fails
         }
@@ -236,7 +360,6 @@ export default function App() {
         ]);
         if (settings) {
           setModelSettings(settings);
-          setDemoMode(!settings.has_effective_api_key && (health?.allow_demo_mode ?? true));
         }
         if (list.length > 0) {
           await loadSessionDetail(list[0].session_id);
@@ -247,7 +370,7 @@ export default function App() {
         notify(err instanceof Error ? err.message : "加载会话失败");
       }
     })();
-  }, [user, health?.allow_demo_mode, refreshSessions, loadSessionDetail, createAndOpenSession]);
+  }, [user, refreshSessions, loadSessionDetail, createAndOpenSession]);
 
   // Smooth scroll to bottom on message updates
   useEffect(() => {
@@ -296,6 +419,26 @@ export default function App() {
     }
   };
 
+  const handleDisciplineChange = async (discipline: DisciplineType) => {
+    setShowDisciplineMenu(false);
+    let sid = activeSessionId;
+    if (!sid) {
+      sid = await createAndOpenSession();
+    }
+    try {
+      const res = await api.setDiscipline(sid, { discipline, confirmed: Boolean(discipline) });
+      setSessionState(res.state);
+      await refreshSessions();
+      if (discipline) {
+        notify(`已切换学科大类：${DISCIPLINE_LABELS[discipline]}，将自动适配写作范式与图表规范`);
+      } else {
+        notify("已重置为未指定学科，Agent 将在开写前主动向你确认");
+      }
+    } catch (err) {
+      notify(err instanceof Error ? err.message : "更新学科大类失败");
+    }
+  };
+
   const handleDeleteSession = async (sid: string) => {
     try {
       await api.deleteSession(sid);
@@ -316,17 +459,21 @@ export default function App() {
     setMessages((prev) => prev.map((m) => (m.id === turnId ? updater(m) : m)));
   };
 
-  const sendMessage = async (textOverride?: string, forceDemo?: boolean) => {
+  const sendMessage = async (textOverride?: string) => {
     const text = (textOverride ?? input).trim();
     if (!text || streaming) return;
+
+    if (modelSettings && !modelSettings.has_effective_api_key) {
+      notify("请先在「模型设置」中填入大模型 API Key 再开始写作");
+      setShowSettings(true);
+      return;
+    }
 
     let sid = activeSessionId;
     if (!sid) {
       sid = await createAndOpenSession();
     }
 
-    const useDemo = forceDemo ?? demoMode;
-    if (forceDemo) setDemoMode(true);
     if (!textOverride) setInput("");
 
     const userMsgId = `u_${Date.now()}`;
@@ -353,11 +500,8 @@ export default function App() {
     try {
       await streamChat(
         sid,
-        { message: text, demo_mode: useDemo },
+        { message: text },
         {
-          onMeta: (data) => {
-            setQuota(data.quota);
-          },
           onToken: (piece) => {
             updateAssistantTurn(assistantMsgId, (t) => ({
               ...t,
@@ -413,7 +557,6 @@ export default function App() {
           onDone: (data) => {
             setSessionState(data.state);
             setArtifacts(data.artifacts);
-            setQuota(data.quota);
             updateAssistantTurn(assistantMsgId, (t) => ({
               ...t,
               content: t.content || data.reply,
@@ -490,10 +633,8 @@ export default function App() {
   if (!user) {
     return (
       <AuthModal
-        allowDemo={health?.allow_demo_mode ?? true}
-        onSuccess={(u, q) => {
+        onSuccess={(u) => {
           setUser(u);
-          setQuota(q);
         }}
       />
     );
@@ -530,7 +671,7 @@ export default function App() {
 
       {/* Toast Notification */}
       {toast && (
-        <div className="glass-card fixed top-4 left-1/2 z-50 -translate-x-1/2 rounded-full border-violet-200 px-4 py-2 text-xs font-medium text-violet-800 shadow-lg">
+        <div className="glass-card fixed top-16 left-1/2 z-50 -translate-x-1/2 rounded-full border-violet-200 px-4 py-2 text-xs font-medium text-violet-800 shadow-lg">
           {toast}
         </div>
       )}
@@ -538,7 +679,6 @@ export default function App() {
       {/* Left Sidebar */}
       <Sidebar
         user={user}
-        quota={quota}
         desktopMode={Boolean(health?.desktop_mode)}
         modelSettings={modelSettings}
         sessions={sessions}
@@ -567,8 +707,7 @@ export default function App() {
         onSaved={(next) => {
           setModelSettings(next);
           if (next.has_effective_api_key) {
-            setDemoMode(false);
-            notify(`已保存模型配置（${next.llm_model}），已切换至真实模型模式`);
+            notify(`已保存模型配置（${next.llm_model}），可以开始正式写作`);
           } else {
             notify("模型配置已更新");
           }
@@ -576,9 +715,9 @@ export default function App() {
       />
 
       {/* Center Workspace */}
-      <main className="flex min-w-0 flex-1 flex-col">
+      <main className="flex min-w-0 flex-1 flex-col overflow-hidden">
         {/* Minimalist Top Bar */}
-        <header className="flex min-h-14 shrink-0 flex-wrap items-center justify-between gap-2 border-b border-violet-100/80 bg-white/55 px-5 py-2 backdrop-blur-md">
+        <header className="relative z-20 flex min-h-14 shrink-0 flex-wrap items-center justify-between gap-2 border-b border-violet-100/80 bg-white/55 px-5 py-2 backdrop-blur-md">
           <div className="flex min-w-0 items-center gap-2">
             <h2 className="truncate text-sm font-semibold text-slate-800">
               {sessionState?.project_meta.title ||
@@ -590,8 +729,52 @@ export default function App() {
                 {SCENARIO_LABELS[sessionState.scenario]}
               </span>
             )}
+            <div className="relative shrink-0">
+              <button
+                type="button"
+                onClick={() => setShowDisciplineMenu((v) => !v)}
+                className={`inline-flex items-center gap-1 whitespace-nowrap rounded-full px-2.5 py-0.5 text-[11px] font-medium transition ${
+                  sessionState?.project_meta.discipline
+                    ? "bg-blue-50 text-blue-700 ring-1 ring-blue-200/80 hover:bg-blue-100/70"
+                    : "bg-white/80 text-slate-500 ring-1 ring-violet-200/70 hover:text-violet-700"
+                }`}
+                title="点击设置或切换当前课程所属学科大类"
+              >
+                <GraduationCap className="h-3 w-3" />
+                {sessionState?.project_meta.discipline
+                  ? DISCIPLINE_LABELS[sessionState.project_meta.discipline]
+                  : "学科待定"}
+                <ChevronDown className="h-2.5 w-2.5 opacity-70" />
+              </button>
+              {showDisciplineMenu && (
+                <div className="glass-card absolute left-0 top-7 z-40 w-56 rounded-2xl border border-violet-200/90 p-1.5 shadow-xl">
+                  <div className="px-2.5 py-1 text-[10px] font-medium text-slate-400">选择课程学科大类</div>
+                  {DISCIPLINE_OPTIONS.map((opt) => {
+                    const active = sessionState?.project_meta.discipline === opt.key;
+                    return (
+                      <button
+                        key={opt.key}
+                        type="button"
+                        onClick={() => void handleDisciplineChange(opt.key)}
+                        className={`flex w-full items-center justify-between rounded-xl px-2.5 py-1.5 text-left text-xs transition ${
+                          active
+                            ? "bg-violet-50 font-semibold text-violet-700"
+                            : "text-slate-700 hover:bg-slate-50"
+                        }`}
+                      >
+                        <div>
+                          <div>{opt.label}</div>
+                          <div className="text-[10px] font-normal text-slate-400">{opt.hint}</div>
+                        </div>
+                        {active && <Check className="h-3.5 w-3.5 text-violet-600" />}
+                      </button>
+                    );
+                  })}
+                </div>
+              )}
+            </div>
             {sessionState?.stage && (
-              <span className="hidden shrink-0 whitespace-nowrap rounded-full bg-blue-50 px-2.5 py-0.5 text-[11px] font-medium text-blue-600 md:inline-flex">
+              <span className="hidden shrink-0 whitespace-nowrap rounded-full bg-pink-50 px-2.5 py-0.5 text-[11px] font-medium text-pink-600 md:inline-flex">
                 {STAGE_LABELS[sessionState.stage]}
               </span>
             )}
@@ -643,28 +826,6 @@ export default function App() {
               </button>
             )}
 
-            {health?.allow_demo_mode && (
-              <button
-                type="button"
-                onClick={() => {
-                  if (demoMode && !modelSettings?.has_effective_api_key) {
-                    setShowSettings(true);
-                    return;
-                  }
-                  setDemoMode((v) => !v);
-                }}
-                className={`inline-flex shrink-0 whitespace-nowrap items-center gap-1 rounded-xl px-2.5 py-1 text-[11px] font-medium transition ${
-                  demoMode
-                    ? "bg-pink-100/80 text-pink-700 ring-1 ring-pink-200"
-                    : "bg-white/80 text-slate-500 ring-1 ring-violet-100 hover:text-violet-700"
-                }`}
-                title="开启后无需真实模型 API Key，直接演示流式审批流程"
-              >
-                <Sparkles className="h-3 w-3" />
-                {demoMode ? "演示模式" : "真实模型"}
-              </button>
-            )}
-
             <button
               type="button"
               onClick={() => setShowInspector((v) => !v)}
@@ -680,6 +841,56 @@ export default function App() {
           </div>
         </header>
 
+        {/* Compact 6-Stage Academic Workflow Progress Rail */}
+        {(messages.length > 0 || sessionState?.scenario) && (() => {
+          const activeIdx = WORKFLOW_STAGES.findIndex((s) => s.key === (sessionState?.stage || "intake"));
+          const activeSpecialists = (sessionState?.loaded_skills || []).filter(
+            (sk): sk is SpecialistSkillType => sk in SPECIALIST_SKILL_LABELS
+          );
+          return (
+            <div className="flex shrink-0 items-center justify-between gap-3 overflow-x-auto border-b border-violet-100/70 bg-white/40 px-5 py-1.5 backdrop-blur-sm">
+              <div className="flex items-center gap-1 text-[11px]">
+                {WORKFLOW_STAGES.map((st, idx) => {
+                  const done = activeIdx > idx;
+                  const current = activeIdx === idx;
+                  return (
+                    <div key={st.key} className="flex items-center gap-1">
+                      <span
+                        className={`inline-flex items-center gap-1 whitespace-nowrap rounded-full px-2 py-0.5 font-medium transition ${
+                          current
+                            ? "brand-gradient-bg text-white shadow-2xs"
+                            : done
+                              ? "bg-violet-50/90 text-violet-600"
+                              : "text-slate-400"
+                        }`}
+                      >
+                        {done && <Check className="h-2.5 w-2.5 text-teal-500" />}
+                        {st.label}
+                      </span>
+                      {idx < WORKFLOW_STAGES.length - 1 && (
+                        <span className="text-[10px] text-violet-200">→</span>
+                      )}
+                    </div>
+                  );
+                })}
+              </div>
+
+              {activeSpecialists.length > 0 && (
+                <div className="hidden shrink-0 items-center gap-1.5 lg:flex">
+                  {activeSpecialists.map((sk) => (
+                    <span
+                      key={sk}
+                      className="whitespace-nowrap rounded-full bg-pink-50/85 px-2 py-0.5 text-[10px] font-medium text-pink-600 ring-1 ring-pink-200/70"
+                    >
+                      {SPECIALIST_SKILL_LABELS[sk]}
+                    </span>
+                  ))}
+                </div>
+              )}
+            </div>
+          );
+        })()}
+
         {/* Scrollable Message Stream */}
         <div className="flex-1 overflow-y-auto px-6 py-6">
           <div className="mx-auto max-w-[780px]">
@@ -688,7 +899,7 @@ export default function App() {
                 <div className="mb-8 text-center">
                   <div className="mb-3 inline-flex items-center gap-1.5 rounded-full border border-violet-200/80 bg-white/80 px-3.5 py-1 text-[11px] font-medium text-violet-600 shadow-2xs">
                     <Sparkles className="h-3.5 w-3.5 text-pink-500" />
-                    透明步骤审批 · 真实文献核验 · 隔离 Python 沙箱
+                    学科分流先行 · 文献精读与数据剖析 · 出版级图表与架构图 · 可编辑答辩 PPT
                   </div>
                   <h1 className="text-2xl font-bold tracking-tight text-slate-900">
                     让每一篇
@@ -696,16 +907,60 @@ export default function App() {
                     更有章法
                   </h1>
                   <p className="mx-auto mt-2.5 max-w-lg text-xs leading-relaxed text-slate-500">
-                    上传你的课程 PPT、实验指导书、原始数据表或代码，Agent 将先与你确认大纲，再分章高质量推进——每一步计算与导出都清晰可控。
+                    先选学科大类（或由 Agent 在开写前主动提问确认），再上传课件、实验数据或源码——从大纲拍板到四轮终审与答辩 PPT 全程可控。
                   </p>
                 </div>
 
+                {/* Pre-Creation Discipline Selector */}
+                <div className="glass-card mb-5 rounded-2xl p-3.5">
+                  <div className="mb-2.5 flex flex-wrap items-center justify-between gap-2 px-1">
+                    <div className="flex items-center gap-1.5 text-xs font-semibold text-slate-700">
+                      <GraduationCap className="h-3.5 w-3.5 text-violet-500" />
+                      <span>开始创作前：确认你的课程学科大类</span>
+                    </div>
+                    <span className="text-[11px] text-slate-400">
+                      {sessionState?.project_meta.discipline
+                        ? `已锁定：${DISCIPLINE_LABELS[sessionState.project_meta.discipline]}（自动定制写作结构、图表与终审标准）`
+                        : "不提前选择也可直接发消息，Agent 会在开写前向你提问确认"}
+                    </span>
+                  </div>
+                  <div className="flex flex-wrap gap-2">
+                    {DISCIPLINE_OPTIONS.map((opt) => {
+                      const active = sessionState?.project_meta.discipline === opt.key;
+                      return (
+                        <button
+                          key={opt.key}
+                          type="button"
+                          onClick={() => void handleDisciplineChange(active ? "" : opt.key)}
+                          className={`flex min-w-[126px] flex-1 flex-col items-start rounded-xl px-3 py-2 text-left transition ${
+                            active
+                              ? "brand-gradient-bg text-white shadow-sm shadow-violet-300/40"
+                              : "border border-violet-100/90 bg-white/80 text-slate-700 hover:border-violet-300 hover:bg-violet-50/50"
+                          }`}
+                        >
+                          <div className="flex w-full items-center justify-between gap-1 text-xs font-semibold">
+                            <span className="whitespace-nowrap">{opt.label}</span>
+                            {active && <Check className="h-3 w-3 shrink-0" />}
+                          </div>
+                          <span
+                            className={`mt-0.5 whitespace-nowrap text-[10px] ${
+                              active ? "text-white/85" : "text-slate-400"
+                            }`}
+                          >
+                            {opt.hint}
+                          </span>
+                        </button>
+                      );
+                    })}
+                  </div>
+                </div>
+
                 <div className="grid gap-3.5 sm:grid-cols-3">
-                  {STARTER_CARDS.map((card) => {
+                  {getStarterCards(sessionState?.project_meta.discipline || "").map((card, idx) => {
                     const Icon = card.icon;
                     return (
                       <button
-                        key={card.scenario}
+                        key={`${card.scenario}_${idx}`}
                         type="button"
                         onClick={() => void sendMessage(card.prompt)}
                         className="glass-card group flex flex-col items-start rounded-2xl p-4 text-left transition hover:-translate-y-0.5 hover:border-violet-300/80 hover:shadow-md"
@@ -724,17 +979,30 @@ export default function App() {
                   })}
                 </div>
 
-                {health?.allow_demo_mode && (
+                <div className="mt-4 flex flex-wrap items-center justify-center gap-2">
+                  {SPECIALIST_QUICK_ACTIONS.map((act) => (
+                    <button
+                      key={act.label}
+                      type="button"
+                      onClick={() => {
+                        setInput(act.prompt);
+                      }}
+                      className="rounded-full border border-violet-200/80 bg-white/80 px-3.5 py-1.5 text-[11px] font-medium text-slate-600 shadow-2xs transition hover:border-violet-300 hover:bg-violet-50/70 hover:text-violet-700"
+                    >
+                      {act.label}
+                    </button>
+                  ))}
+                </div>
+
+                {modelSettings && !modelSettings.has_effective_api_key && (
                   <div className="mt-6 text-center">
                     <button
                       type="button"
-                      onClick={() =>
-                        void sendMessage("帮我处理《大学物理》单摆测重力加速度的 4 组实测实验数据", true)
-                      }
+                      onClick={() => setShowSettings(true)}
                       className="inline-flex items-center gap-2 rounded-full border border-pink-200/90 bg-white/90 px-4 py-2 text-xs font-medium text-violet-700 shadow-2xs transition hover:border-violet-300 hover:bg-violet-50/60"
                     >
-                      <Sparkles className="h-3.5 w-3.5 text-pink-500" />
-                      立即体验完整「Python 审批 + 里程碑大纲确认」离线演示
+                      <SlidersHorizontal className="h-3.5 w-3.5 text-pink-500" />
+                      首次使用请先配置你的大模型 API Key（支持 DeepSeek / 通义千问 / Kimi / OpenAI）
                     </button>
                   </div>
                 )}
@@ -876,13 +1144,22 @@ export default function App() {
         </div>
       </main>
 
-      {/* Right Collapsible Inspector */}
+      {/* Right Collapsible Inspector (inline 3rd column on xl+, slide-over drawer on compact screens) */}
       {showInspector && (
-        <InspectorPanel
-          state={sessionState}
-          artifacts={artifacts}
-          onQuickPrompt={(p) => void sendMessage(p)}
-        />
+        <>
+          <div
+            className="fixed inset-0 z-30 bg-slate-900/15 backdrop-blur-[1px] xl:hidden"
+            onClick={() => setShowInspector(false)}
+          />
+          <div className="fixed right-0 top-0 z-40 h-full shadow-2xl xl:static xl:z-auto xl:shadow-none">
+            <InspectorPanel
+              state={sessionState}
+              artifacts={artifacts}
+              onQuickPrompt={(p) => void sendMessage(p)}
+              onClose={() => setShowInspector(false)}
+            />
+          </div>
+        </>
       )}
     </div>
   );

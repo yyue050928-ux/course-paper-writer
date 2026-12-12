@@ -56,15 +56,12 @@ class Settings:
     web_search_api_key: str = ""
     academic_contact_email: str = ""
     data_dir: Path = field(default_factory=lambda: Path("data"))
-    # Multi-user Web service & production guardrails
+    # Multi-user Web service & desktop runtime settings
     jwt_secret: str = field(default_factory=lambda: secrets.token_urlsafe(32))
     jwt_expire_hours: int = 168
-    daily_turn_quota: int = 40
-    rate_limit_per_minute: int = 12
     sandbox_backend: str = "auto"  # auto | docker | local
     sandbox_docker_image: str = "course-paper-sandbox:latest"
     cors_origins: tuple[str, ...] = ("http://localhost:5173", "http://127.0.0.1:5173")
-    allow_demo_mode: bool = True
     desktop_mode: bool = False
     allow_user_api_keys: bool = True
 
@@ -93,7 +90,6 @@ class Settings:
         cors_raw = os.getenv("CORS_ORIGINS", "http://localhost:5173,http://127.0.0.1:5173").strip()
         cors = tuple(o.strip() for o in cors_raw.split(",") if o.strip())
         sandbox_backend = os.getenv("SANDBOX_BACKEND", "auto").strip().lower() or "auto"
-        allow_demo = os.getenv("ALLOW_DEMO_MODE", "true").strip().lower() in {"1", "true", "yes", "on"}
         allow_user_keys = os.getenv("ALLOW_USER_API_KEYS", "true").strip().lower() in {"1", "true", "yes", "on"}
 
         return cls(
@@ -109,12 +105,9 @@ class Settings:
             data_dir=data_dir,
             jwt_secret=jwt_secret,
             jwt_expire_hours=int(os.getenv("JWT_EXPIRE_HOURS", "168")),
-            daily_turn_quota=int(os.getenv("DAILY_TURN_QUOTA", "9999" if desktop_mode else "40")),
-            rate_limit_per_minute=int(os.getenv("RATE_LIMIT_PER_MINUTE", "60" if desktop_mode else "12")),
             sandbox_backend=sandbox_backend,
             sandbox_docker_image=os.getenv("SANDBOX_DOCKER_IMAGE", "course-paper-sandbox:latest").strip(),
             cors_origins=cors,
-            allow_demo_mode=allow_demo,
             desktop_mode=desktop_mode,
             allow_user_api_keys=allow_user_keys,
         )
