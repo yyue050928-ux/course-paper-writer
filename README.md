@@ -69,7 +69,7 @@ cd ..
 .\.venv\Scripts\course-paper-desktop.exe
 ```
 
-### 方式 3：班委 / 社团公网 Web 多用户部署（Docker Compose）
+### 方式 3：公网 Web 多用户部署（Docker Compose）
 
 ```bash
 Copy-Item .env.example .env   # 填入服务器配置与 32+ 位随机 JWT_SECRET
@@ -77,7 +77,7 @@ docker compose -f docker/docker-compose.yml build
 docker compose -f docker/docker-compose.yml up -d app
 ```
 
-### 方式 4：开发者 Codex 终端 CLI 模式
+### 方式 4：开发者终端 CLI 模式
 
 ```powershell
 .\.venv\Scripts\course-paper-writer.exe          # 启动 Codex 风格交互式终端 Agent
