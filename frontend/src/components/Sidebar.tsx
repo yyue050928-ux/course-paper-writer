@@ -2,10 +2,12 @@ import { useEffect, useRef, useState } from "react";
 import {
   Check,
   FileText,
+  Gauge,
   GraduationCap,
   KeyRound,
   Pencil,
   Plus,
+  RefreshCw,
   Terminal,
   Trash2,
   UploadCloud,
@@ -13,17 +15,28 @@ import {
 } from "lucide-react";
 import type {
   AuthUser,
+  CLIQuotaInfo,
   ModelSettingsInfo,
   ScenarioType,
   SessionListItem,
   UploadedFileItem,
 } from "../types";
 import { SCENARIO_LABELS } from "../types";
+import {
+  formatQuotaPercent,
+  getQuotaTone,
+  sortQuotaBuckets,
+  type CLITarget,
+} from "./CLIQuotaOverview";
 
 interface Props {
   user: AuthUser;
   desktopMode?: boolean;
   modelSettings?: ModelSettingsInfo | null;
+  cliQuotas?: Record<CLITarget, CLIQuotaInfo> | null;
+  loadingCliQuotas?: boolean;
+  onRefreshCliQuotas?: (forceRefresh?: boolean) => void;
+  onOpenCliQuota?: () => void;
   sessions: SessionListItem[];
   activeSessionId: string;
   files: UploadedFileItem[];
@@ -53,6 +66,10 @@ export function Sidebar({
   user,
   desktopMode,
   modelSettings,
+  cliQuotas,
+  loadingCliQuotas,
+  onRefreshCliQuotas,
+  onOpenCliQuota,
   sessions,
   activeSessionId,
   files,
@@ -326,26 +343,159 @@ export function Sidebar({
                   : desktopMode
                     ? "配置 API 或本地 CLI"
                     : "配置模型与 API Key";
+          const activeCliKey: CLITarget | null =
+            modelSettings?.llm_provider === "codex_cli" ||
+            modelSettings?.llm_provider === "antigravity_cli"
+              ? modelSettings.llm_provider
+              : null;
+          const activeQuota = activeCliKey ? cliQuotas?.[activeCliKey] : null;
+          const otherCliKey: CLITarget | null =
+            activeCliKey === "codex_cli"
+              ? "antigravity_cli"
+              : activeCliKey === "antigravity_cli"
+                ? "codex_cli"
+                : null;
+          const otherQuota = otherCliKey ? cliQuotas?.[otherCliKey] : null;
+          const previewItems: Array<{ id: string; label: string; remaining: number }> = [];
+          if (activeQuota?.available) {
+            for (const grp of activeQuota.groups) {
+              const sorted = sortQuotaBuckets(grp.buckets);
+              if (sorted.length === 0) continue;
+              if (activeQuota.groups.length === 1) {
+                for (const b of sorted.slice(0, 2)) {
+                  previewItems.push({
+                    id: b.id,
+                    label: b.label,
+                    remaining: b.remaining_percent,
+                  });
+                }
+              } else {
+                const primary = sorted[0];
+                const shortGrp = grp.name.includes("Gemini")
+                  ? "Gemini"
+                  : grp.name.includes("Claude")
+                    ? "Claude/GPT"
+                    : grp.name;
+                const winTag = primary.window === "weekly" ? "周" : primary.window;
+                previewItems.push({
+                  id: primary.id,
+                  label: `${shortGrp} ${winTag}`,
+                  remaining: primary.remaining_percent,
+                });
+              }
+            }
+          }
+
           return (
-            <button
-              type="button"
-              onClick={onOpenSettings}
-              className="mb-2.5 flex w-full items-center justify-between rounded-xl border border-stone-200/85 bg-white/85 px-3 py-2 text-left text-[11px] transition hover:border-claude-300 hover:bg-claude-50/50"
-            >
-              <span className="flex min-w-0 items-center gap-2">
-                <span
-                  className={`h-2 w-2 shrink-0 rounded-full ${
-                    backendReady ? "bg-emerald-500" : "bg-claude-400"
-                  }`}
-                />
-                <span className="truncate font-medium text-stone-700">{providerLabel}</span>
-              </span>
-              {isCliMode ? (
-                <Terminal className="ml-2 h-3.5 w-3.5 shrink-0 text-claude-500" />
-              ) : (
-                <KeyRound className="ml-2 h-3.5 w-3.5 shrink-0 text-claude-500" />
+            <div className="mb-2.5 space-y-1.5">
+              <button
+                type="button"
+                onClick={onOpenSettings}
+                className="flex w-full items-center justify-between rounded-xl border border-stone-200/85 bg-white/85 px-3 py-2 text-left text-[11px] transition hover:border-claude-300 hover:bg-claude-50/50"
+              >
+                <span className="flex min-w-0 items-center gap-2">
+                  <span
+                    className={`h-2 w-2 shrink-0 rounded-full ${
+                      backendReady ? "bg-emerald-500" : "bg-claude-400"
+                    }`}
+                  />
+                  <span className="truncate font-medium text-stone-700">{providerLabel}</span>
+                </span>
+                {isCliMode ? (
+                  <Terminal className="ml-2 h-3.5 w-3.5 shrink-0 text-claude-500" />
+                ) : (
+                  <KeyRound className="ml-2 h-3.5 w-3.5 shrink-0 text-claude-500" />
+                )}
+              </button>
+
+              {desktopMode && modelSettings?.cli_backends_enabled && (
+                <div className="rounded-xl border border-stone-200/80 bg-white/75 px-2.5 py-2 text-[10px]">
+                  <div className="flex items-center justify-between gap-1.5">
+                    <button
+                      type="button"
+                      onClick={() => (onOpenCliQuota ? onOpenCliQuota() : onOpenSettings())}
+                      className="flex min-w-0 items-center gap-1.5 font-semibold text-stone-700 transition hover:text-claude-700"
+                      title="点击查看全部 CLI 剩余额度并切换"
+                    >
+                      <Gauge className="h-3 w-3 shrink-0 text-claude-500" />
+                      <span className="truncate">
+                        {isCliMode ? "CLI 剩余额度" : "查看本地 CLI 额度"}
+                      </span>
+                    </button>
+                    <div className="flex shrink-0 items-center gap-1">
+                      {onRefreshCliQuotas && (
+                        <button
+                          type="button"
+                          disabled={loadingCliQuotas}
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            onRefreshCliQuotas(true);
+                          }}
+                          className="rounded-md p-0.5 text-stone-400 transition hover:bg-claude-50 hover:text-claude-600 disabled:opacity-40"
+                          title="刷新 CLI 实时额度"
+                        >
+                          <RefreshCw
+                            className={`h-3 w-3 ${loadingCliQuotas ? "animate-spin" : ""}`}
+                          />
+                        </button>
+                      )}
+                      <button
+                        type="button"
+                        onClick={() => (onOpenCliQuota ? onOpenCliQuota() : onOpenSettings())}
+                        className="rounded-md px-1 py-0.5 text-[10px] font-medium text-claude-600 transition hover:bg-claude-50"
+                      >
+                        详情
+                      </button>
+                    </div>
+                  </div>
+
+                  {isCliMode && (
+                    <div
+                      onClick={() => (onOpenCliQuota ? onOpenCliQuota() : onOpenSettings())}
+                      className="mt-1.5 cursor-pointer space-y-1.5"
+                    >
+                      {loadingCliQuotas && !activeQuota ? (
+                        <div className="h-5 animate-pulse rounded-md bg-stone-100" />
+                      ) : previewItems.length > 0 ? (
+                        <>
+                          {previewItems.slice(0, 2).map((item) => {
+                            const tone = getQuotaTone(item.remaining);
+                            return (
+                              <div key={item.id} className="space-y-0.5">
+                                <div className="flex items-center justify-between text-[10px]">
+                                  <span className="truncate text-stone-600">{item.label}</span>
+                                  <span className={`font-mono font-semibold ${tone.text}`}>
+                                    {formatQuotaPercent(item.remaining)}
+                                  </span>
+                                </div>
+                                <div className="h-1 w-full overflow-hidden rounded-full bg-stone-200/80">
+                                  <div
+                                    className={`h-full rounded-full transition-all ${tone.bar}`}
+                                    style={{
+                                      width: `${Math.max(3, Math.min(100, item.remaining))}%`,
+                                    }}
+                                  />
+                                </div>
+                              </div>
+                            );
+                          })}
+                          {otherQuota?.available && otherQuota.summary && (
+                            <div className="truncate border-t border-stone-200/60 pt-1 text-[9.5px] text-stone-400">
+                              另一 CLI（{otherCliKey === "codex_cli" ? "Codex" : "Antigravity"}）：
+                              {otherQuota.summary}
+                            </div>
+                          )}
+                        </>
+                      ) : (
+                        <div className="truncate text-[10px] text-stone-400">
+                          {activeQuota?.note || "点击刷新查看当前 CLI 剩余额度"}
+                        </div>
+                      )}
+                    </div>
+                  )}
+                </div>
               )}
-            </button>
+            </div>
           );
         })()}
 

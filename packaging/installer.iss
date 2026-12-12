@@ -2,7 +2,7 @@
 ; Installs cleanly into per-user AppData (no administrator UAC required).
 
 #ifndef AppVersion
-  #define AppVersion "0.4.0"
+  #define AppVersion "0.4.1"
 #endif
 
 [Setup]
@@ -23,6 +23,7 @@ UninstallDisplayIcon={app}\CoursePaperWriter.exe
 Compression=lzma2/max
 SolidCompression=yes
 WizardStyle=modern
+ChangesAssociations=yes
 
 [Languages]
 Name: "english"; MessagesFile: "compiler:Default.isl"

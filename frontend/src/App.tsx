@@ -39,6 +39,7 @@ import type {
   AuthUser,
   ChatTurnItem,
   CitationStyleType,
+  CLIQuotaInfo,
   DisciplineType,
   HealthInfo,
   ModelSettingsInfo,
@@ -278,6 +279,10 @@ export default function App() {
   const [approvalMode, setApprovalMode] = useState<ApprovalMode>("confirm");
   const [modelSettings, setModelSettings] = useState<ModelSettingsInfo | null>(null);
   const [showSettings, setShowSettings] = useState(false);
+  const [settingsInitialTab, setSettingsInitialTab] = useState<"api" | "cli" | undefined>(undefined);
+  const [cliQuotas, setCliQuotas] = useState<Record<"codex_cli" | "antigravity_cli", CLIQuotaInfo> | null>(null);
+  const [loadingCliQuotas, setLoadingCliQuotas] = useState(false);
+  const autoQuotaFetchedRef = useRef(false);
   const [showDisciplineMenu, setShowDisciplineMenu] = useState(false);
   const desktopWin = useDesktopWindow();
   const [reasoningEffort, setReasoningEffort] = useState<ReasoningEffort>(loadStoredEffort);
@@ -301,6 +306,18 @@ export default function App() {
     setToast(msg);
     setTimeout(() => setToast((cur) => (cur === msg ? "" : cur)), 3200);
   };
+
+  const refreshCliQuotas = useCallback(async (forceRefresh = false) => {
+    setLoadingCliQuotas(true);
+    try {
+      const res = await api.getCliQuota(forceRefresh);
+      setCliQuotas(res.providers);
+    } catch {
+      // Keep UI responsive if quota query fails transiently
+    } finally {
+      setLoadingCliQuotas(false);
+    }
+  }, []);
 
   const clearActiveSession = useCallback(() => {
     setActiveSessionId("");
@@ -386,6 +403,14 @@ export default function App() {
         ]);
         if (settings) {
           setModelSettings(settings);
+          if (
+            settings.cli_backends_enabled &&
+            (settings.llm_provider === "codex_cli" || settings.llm_provider === "antigravity_cli") &&
+            !autoQuotaFetchedRef.current
+          ) {
+            autoQuotaFetchedRef.current = true;
+            void refreshCliQuotas(false);
+          }
         }
         if (list.length > 0) {
           await loadSessionDetail(list[0].session_id);
@@ -396,7 +421,7 @@ export default function App() {
         notify(err instanceof Error ? err.message : "加载会话失败");
       }
     })();
-  }, [user, refreshSessions, loadSessionDetail, clearActiveSession]);
+  }, [user, refreshSessions, loadSessionDetail, clearActiveSession, refreshCliQuotas]);
 
   // Smooth scroll to bottom on message updates
   useEffect(() => {
@@ -559,10 +584,16 @@ export default function App() {
     abortRef.current = controller;
     setStreaming(true);
 
+    const isUsingCli =
+      modelSettings?.llm_provider === "codex_cli" ||
+      modelSettings?.llm_provider === "antigravity_cli";
+
     try {
       await streamChat(
         sid,
-        { message: text, reasoning_effort: reasoningEffortRef.current },
+        isUsingCli
+          ? { message: text }
+          : { message: text, reasoning_effort: reasoningEffortRef.current },
         {
           onToken: (piece) => {
             updateAssistantTurn(assistantMsgId, (t) => ({
@@ -736,6 +767,13 @@ export default function App() {
             user={user}
             desktopMode={Boolean(health?.desktop_mode)}
             modelSettings={modelSettings}
+            cliQuotas={cliQuotas}
+            loadingCliQuotas={loadingCliQuotas}
+            onRefreshCliQuotas={(force) => void refreshCliQuotas(force)}
+            onOpenCliQuota={() => {
+              setSettingsInitialTab("cli");
+              setShowSettings(true);
+            }}
             sessions={sessions}
             activeSessionId={activeSessionId}
             files={files}
@@ -745,16 +783,33 @@ export default function App() {
             onRenameSession={(sid, title) => handleRenameSession(sid, title)}
             onDeleteSession={(sid) => void handleDeleteSession(sid)}
             onUploadFiles={(fl) => void handleUploadFiles(fl)}
-            onOpenSettings={() => setShowSettings(true)}
+            onOpenSettings={() => {
+              setSettingsInitialTab(undefined);
+              setShowSettings(true);
+            }}
           />
 
       {/* In-App Model & API Settings Modal */}
       <SettingsModal
         open={showSettings}
         initialSettings={modelSettings}
-        onClose={() => setShowSettings(false)}
+        initialTab={settingsInitialTab}
+        cliQuotas={cliQuotas}
+        loadingCliQuotas={loadingCliQuotas}
+        onRefreshCliQuotas={refreshCliQuotas}
+        onClose={() => {
+          setShowSettings(false);
+          setSettingsInitialTab(undefined);
+        }}
         onSaved={(next) => {
           setModelSettings(next);
+          if (
+            next.cli_backends_enabled &&
+            (next.llm_provider === "codex_cli" || next.llm_provider === "antigravity_cli") &&
+            !cliQuotas
+          ) {
+            void refreshCliQuotas(false);
+          }
           if (next.llm_provider === "codex_cli") {
             notify("已切换为本地 Codex CLI 模式，可以开始写作");
           } else if (next.llm_provider === "antigravity_cli") {
@@ -1203,16 +1258,18 @@ export default function App() {
                 className="max-h-40 min-h-[40px] min-w-0 flex-1 resize-none bg-transparent py-2 text-sm text-stone-800 placeholder:text-stone-400 focus:outline-none"
               />
 
-              {(modelSettings?.has_effective_backend ?? modelSettings?.has_effective_api_key) && (
-                <ReasoningEffortSlider
-                  value={reasoningEffort}
-                  disabled={streaming}
-                  onChange={(v) => {
-                    setReasoningEffort(v);
-                    storeEffort(v);
-                  }}
-                />
-              )}
+              {modelSettings?.llm_provider !== "codex_cli" &&
+                modelSettings?.llm_provider !== "antigravity_cli" &&
+                (modelSettings?.has_effective_backend ?? modelSettings?.has_effective_api_key) && (
+                  <ReasoningEffortSlider
+                    value={reasoningEffort}
+                    disabled={streaming}
+                    onChange={(v) => {
+                      setReasoningEffort(v);
+                      storeEffort(v);
+                    }}
+                  />
+                )}
 
               {streaming ? (
                 <button

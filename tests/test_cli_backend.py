@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 import json
 from dataclasses import replace
+from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
 
@@ -17,11 +18,16 @@ from course_paper_writer.cli_backend import (
     CLIAgentRunner,
     CLIModelOption,
     CLIProviderStatus,
+    CLIQuotaBucket,
+    CLIQuotaGroup,
+    CLIQuotaInfo,
     CLITurnOutput,
     CodexEventParser,
     build_antigravity_exec_argv,
     build_codex_exec_argv,
     parse_agy_models_output,
+    parse_antigravity_usage_output,
+    parse_codex_rate_limits_payload,
     prepare_antigravity_workspace,
 )
 from course_paper_writer.config import Settings
@@ -564,5 +570,224 @@ def test_desktop_only_security_gate_and_sse_cli_chat(tmp_path: Path, project_roo
             artifact_names = [a["name"] for a in done_payload["artifacts"]]
             assert "plot_result.png" in artifact_names
             assert ".cpw_agy_settings.json" not in artifact_names
+
+    asyncio.run(_run())
+
+
+def test_cli_quota_parsers_codex_and_antigravity() -> None:
+    ref_now = datetime(2026, 12, 12, 8, 53, 0, tzinfo=timezone.utc)
+
+    # 1. Antigravity JSON output
+    agy_json = json.dumps(
+        {
+            "status": "SUCCESS",
+            "command": {
+                "name": "usage",
+                "data": {
+                    "groups": [
+                        {
+                            "name": "Gemini Models",
+                            "description": "Models within this group: Gemini 4 Neon, Gemini 4 Carbon",
+                            "buckets": [
+                                {
+                                    "id": "gemini-weekly",
+                                    "name": "Weekly Limit Remaining",
+                                    "window": "weekly",
+                                    "remaining_fraction": 0.2748,
+                                    "reset_time": "2026-12-14T10:34:46Z",
+                                },
+                                {
+                                    "id": "gemini-5h",
+                                    "name": "Five Hour Limit Remaining",
+                                    "window": "5h",
+                                    "remaining_fraction": 0.7366,
+                                    "reset_time": "2026-12-12T12:46:02Z",
+                                },
+                            ],
+                        },
+                        {
+                            "name": "Claude and GPT models",
+                            "description": "Models within this group: Claude Opus 5.5, Claude Sonnet 5.5",
+                            "buckets": [
+                                {
+                                    "id": "3p-5h",
+                                    "name": "Five Hour Limit Remaining",
+                                    "window": "5h",
+                                    "remaining_fraction": 0.0331,
+                                    "reset_time": "2026-12-12T12:11:42Z",
+                                }
+                            ],
+                        },
+                    ]
+                },
+            },
+        }
+    )
+    agy_q = parse_antigravity_usage_output(agy_json, now=ref_now)
+    assert agy_q.available is True
+    assert agy_q.provider == "antigravity_cli"
+    assert len(agy_q.groups) == 2
+    assert agy_q.groups[0].name == "Gemini 系列模型"
+    assert agy_q.groups[0].description.startswith("含模型：")
+    assert agy_q.groups[0].buckets[0].remaining_percent == 27.5
+    assert agy_q.groups[0].buckets[1].remaining_percent == 73.7
+    assert "天" in agy_q.groups[0].buckets[0].reset_hint
+    assert "小时" in agy_q.groups[0].buckets[1].reset_hint
+    assert "Gemini" in agy_q.summary and "Claude/GPT" in agy_q.summary
+
+    # 2. Antigravity TSV fallback
+    agy_tsv = (
+        "Gemini Models\tFive Hour Limit Remaining\t74%\t2026-12-12T12:46:02Z\n"
+        "Claude and GPT models\tWeekly Limit Remaining\t11%\t2026-12-17T16:09:42Z\n"
+    )
+    agy_q_tsv = parse_antigravity_usage_output(agy_tsv, now=ref_now)
+    assert agy_q_tsv.available is True
+    assert len(agy_q_tsv.groups) == 2
+    assert agy_q_tsv.groups[0].buckets[0].remaining_percent == 74.0
+    assert agy_q_tsv.groups[1].buckets[0].remaining_percent == 11.0
+
+    # 3. Codex app-server rateLimits payload (Plus plan with primary 5h + secondary weekly + credits)
+    codex_payload = {
+        "ordinaryUsageAllowed": True,
+        "rateLimitsByLimitId": {
+            "codex": {
+                "limitId": "codex",
+                "limitName": None,
+                "planType": "plus",
+                "primary": {
+                    "usedPercent": 18,
+                    "windowDurationMins": 300,
+                    "resetsAt": int(datetime(2026, 12, 12, 11, 53, 0, tzinfo=timezone.utc).timestamp()),
+                },
+                "secondary": {
+                    "usedPercent": 35,
+                    "windowDurationMins": 10080,
+                    "resetsAt": int(datetime(2026, 12, 16, 8, 53, 0, tzinfo=timezone.utc).timestamp()),
+                },
+                "credits": {"hasCredits": True, "unlimited": False, "balance": "$12.50"},
+                "spendControlReached": False,
+                "rateLimitReachedType": None,
+            }
+        },
+    }
+    codex_q = parse_codex_rate_limits_payload(codex_payload, now=ref_now)
+    assert codex_q.available is True
+    assert codex_q.plan_label == "ChatGPT Plus"
+    assert codex_q.credits_label == "附加余额：$12.50"
+    assert len(codex_q.groups) == 1
+    assert [b.window for b in codex_q.groups[0].buckets] == ["5h", "weekly"]
+    assert [b.remaining_percent for b in codex_q.groups[0].buckets] == [82.0, 65.0]
+    assert "3 小时" in codex_q.groups[0].buckets[0].reset_hint
+    assert "4 天" in codex_q.groups[0].buckets[1].reset_hint
+
+    # 4. Codex reached limit warning
+    codex_limited = parse_codex_rate_limits_payload(
+        {
+            "ordinaryUsageAllowed": False,
+            "rateLimits": {
+                "limitId": "codex",
+                "planType": "free",
+                "primary": {"usedPercent": 100, "windowDurationMins": 43200, "resetsAt": 0},
+                "rateLimitReachedType": "rate_limit_reached",
+            },
+        },
+        now=ref_now,
+    )
+    assert codex_limited.available is True
+    assert codex_limited.groups[0].buckets[0].remaining_percent == 0.0
+    assert "上限" in codex_limited.note
+
+
+def test_cli_quota_api_desktop_only_and_refresh(tmp_path: Path, project_root: Path) -> None:
+    calls: list[bool] = []
+
+    async def fake_quota_fetcher(*, force_refresh: bool = False) -> tuple[dict[str, CLIQuotaInfo], bool]:
+        calls.append(force_refresh)
+        return (
+            {
+                "codex_cli": CLIQuotaInfo(
+                    provider="codex_cli",
+                    display_name="OpenAI Codex CLI",
+                    available=True,
+                    plan_label="ChatGPT Free",
+                    summary="30d 100%",
+                    groups=[
+                        CLIQuotaGroup(
+                            name="Codex 订阅额度",
+                            buckets=[
+                                CLIQuotaBucket(
+                                    id="codex-primary",
+                                    label="30 天窗口",
+                                    window="30d",
+                                    remaining_percent=100.0,
+                                    used_percent=0.0,
+                                )
+                            ],
+                        )
+                    ],
+                ),
+                "antigravity_cli": CLIQuotaInfo(
+                    provider="antigravity_cli",
+                    display_name="Google Antigravity CLI",
+                    available=True,
+                    plan_label="Google Antigravity",
+                    summary="Gemini 5h 74%",
+                    groups=[
+                        CLIQuotaGroup(
+                            name="Gemini 系列模型",
+                            buckets=[
+                                CLIQuotaBucket(
+                                    id="gemini-5h",
+                                    label="5 小时额度",
+                                    window="5h",
+                                    remaining_percent=74.0,
+                                    used_percent=26.0,
+                                )
+                            ],
+                        )
+                    ],
+                ),
+            },
+            not force_refresh,
+        )
+
+    web_settings = Settings(
+        project_root=project_root,
+        data_dir=tmp_path / "web_q",
+        desktop_mode=False,
+        sandbox_backend="local",
+    )
+    desktop_settings = Settings(
+        project_root=project_root,
+        data_dir=tmp_path / "desk_q",
+        desktop_mode=True,
+        sandbox_backend="local",
+    )
+    web_app = create_app(web_settings, cli_quota_fetcher=fake_quota_fetcher)
+    desktop_app = create_app(desktop_settings, cli_quota_fetcher=fake_quota_fetcher)
+
+    async def _run() -> None:
+        async with httpx.AsyncClient(transport=httpx.ASGITransport(app=web_app), base_url="http://test") as wc:
+            reg = await wc.post("/api/auth/register", json={"username": "web_q_stu", "password": "password123"})
+            wh = {"Authorization": f"Bearer {reg.json()['token']}"}
+            assert (await wc.get("/api/cli/quota", headers=wh)).status_code == 403
+            assert calls == []
+
+        async with httpx.AsyncClient(transport=httpx.ASGITransport(app=desktop_app), base_url="http://test") as dc:
+            desk_auth = await dc.post("/api/auth/desktop")
+            dh = {"Authorization": f"Bearer {desk_auth.json()['token']}"}
+
+            r1 = await dc.get("/api/cli/quota", headers=dh)
+            assert r1.status_code == 200
+            b1 = r1.json()
+            assert b1["desktop_mode"] is True
+            assert b1["cached"] is True
+            assert b1["providers"]["codex_cli"]["available"] is True
+            assert b1["providers"]["antigravity_cli"]["groups"][0]["buckets"][0]["remaining_percent"] == 74.0
+
+            r2 = await dc.get("/api/cli/quota?refresh=true", headers=dh)
+            assert r2.status_code == 200
+            assert r2.json()["cached"] is False
+            assert calls == [False, True]
 
     asyncio.run(_run())

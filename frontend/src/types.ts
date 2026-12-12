@@ -86,6 +86,42 @@ export interface CLIStatusResponse {
   providers: Record<Exclude<LLMProviderType, "api">, CLIProviderStatus>;
 }
 
+export interface CLIQuotaBucket {
+  id: string;
+  label: string;
+  window: string;
+  remaining_percent: number;
+  used_percent: number;
+  reset_at: string;
+  reset_hint: string;
+  description: string;
+}
+
+export interface CLIQuotaGroup {
+  name: string;
+  description: string;
+  buckets: CLIQuotaBucket[];
+}
+
+export interface CLIQuotaInfo {
+  provider: Exclude<LLMProviderType, "api">;
+  display_name: string;
+  available: boolean;
+  plan_label: string;
+  summary: string;
+  note: string;
+  credits_label: string;
+  source: string;
+  fetched_at: string;
+  groups: CLIQuotaGroup[];
+}
+
+export interface CLIQuotaResponse {
+  desktop_mode: boolean;
+  cached: boolean;
+  providers: Record<Exclude<LLMProviderType, "api">, CLIQuotaInfo>;
+}
+
 export interface HealthInfo {
   status: string;
   has_llm_key: boolean;

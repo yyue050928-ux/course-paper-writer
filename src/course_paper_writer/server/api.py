@@ -33,6 +33,7 @@ from course_paper_writer.cli_backend import (
     detect_all_cli_providers,
     detect_antigravity_status,
     detect_codex_status,
+    fetch_all_cli_quotas,
 )
 from course_paper_writer.config import Settings
 from course_paper_writer.server.broker import ApprovalRegistry
@@ -165,6 +166,7 @@ def create_app(
     llm_client_factory: Any | None = None,
     cli_runner_factory: Any | None = None,
     cli_status_detector: Any | None = None,
+    cli_quota_fetcher: Any | None = None,
 ) -> FastAPI:
     cfg = settings or Settings.from_env()
     cfg.ensure_dirs()
@@ -231,7 +233,7 @@ def create_app(
             raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="账号不存在或已失效。")
         return user
 
-    app = FastAPI(title="Course Paper Writer API", version="0.4.0")
+    app = FastAPI(title="Course Paper Writer API", version="0.4.1")
     app.add_middleware(
         CORSMiddleware,
         allow_origins=list(cfg.cors_origins),
@@ -348,6 +350,33 @@ def create_app(
             "providers": {
                 k: (v.to_dict() if hasattr(v, "to_dict") else v)
                 for k, v in statuses.items()
+            },
+        }
+
+    @app.get("/api/cli/quota")
+    async def get_cli_quota(
+        refresh: bool = Query(default=False),
+        user: UserRecord = Depends(get_current_user),
+    ) -> dict[str, Any]:
+        if not cfg.desktop_mode:
+            raise HTTPException(
+                status_code=status.HTTP_403_FORBIDDEN,
+                detail="本地官方 CLI 额度查询仅在单机桌面客户端开放，多人 Web 服务已禁用。",
+            )
+        if cli_quota_fetcher is not None:
+            raw_res = await cli_quota_fetcher(force_refresh=refresh)
+            if isinstance(raw_res, tuple) and len(raw_res) == 2:
+                quotas, cached = raw_res
+            else:
+                quotas, cached = raw_res, False
+        else:
+            quotas, cached = await fetch_all_cli_quotas(force_refresh=refresh)
+        return {
+            "desktop_mode": True,
+            "cached": bool(cached),
+            "providers": {
+                k: (v.to_dict() if hasattr(v, "to_dict") else v)
+                for k, v in quotas.items()
             },
         }
 

@@ -92,12 +92,12 @@ docker compose -f docker/docker-compose.yml up -d app
 - **本地构建桌面包（Windows / macOS）**：
   ```powershell
   .\.venv\Scripts\python.exe -m pip install -e ".[docs,science,desktop,packaging]"
-  .\.venv\Scripts\python.exe scripts/build_desktop.py --installer --version 0.4.0
+  .\.venv\Scripts\python.exe scripts/build_desktop.py --installer --version 0.4.1
   ```
 - **GitHub 自动发布安装包**：推送版本标签即可自动触发 `.github/workflows/release-desktop.yml`，构建并上传 Windows `.exe` 安装包、便携 `.zip` 与 macOS `.dmg` 到 GitHub Releases：
   ```bash
-  git tag v0.4.0
-  git push origin v0.4.0
+  git tag v0.4.1
+  git push origin v0.4.1
   ```
 
 ---

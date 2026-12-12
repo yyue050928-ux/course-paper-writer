@@ -17,15 +17,19 @@ from __future__ import annotations
 import asyncio
 import json
 import os
+import re
 import shutil
 import signal
 import subprocess
 import sys
+import time
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass, field
+from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Literal
 
+from course_paper_writer import __version__
 from course_paper_writer.config import Settings
 from course_paper_writer.mcp_bridge import MCP_SERVER_NAME, build_mcp_server_spec
 from course_paper_writer.prompts import PromptManager
@@ -99,6 +103,72 @@ class CLIProviderStatus:
             "install_hint": self.install_hint,
             "login_hint": self.login_hint,
             "models": [m.to_dict() for m in self.models],
+        }
+
+
+@dataclass(slots=True)
+class CLIQuotaBucket:
+    id: str
+    label: str
+    window: str
+    remaining_percent: float
+    used_percent: float
+    reset_at: str = ""
+    reset_hint: str = ""
+    description: str = ""
+
+    def to_dict(self) -> dict[str, Any]:
+        return {
+            "id": self.id,
+            "label": self.label,
+            "window": self.window,
+            "remaining_percent": self.remaining_percent,
+            "used_percent": self.used_percent,
+            "reset_at": self.reset_at,
+            "reset_hint": self.reset_hint,
+            "description": self.description,
+        }
+
+
+@dataclass(slots=True)
+class CLIQuotaGroup:
+    name: str
+    description: str = ""
+    buckets: list[CLIQuotaBucket] = field(default_factory=list)
+
+    def to_dict(self) -> dict[str, Any]:
+        return {
+            "name": self.name,
+            "description": self.description,
+            "buckets": [b.to_dict() for b in self.buckets],
+        }
+
+
+@dataclass(slots=True)
+class CLIQuotaInfo:
+    provider: CLIProviderId
+    display_name: str
+    available: bool = False
+    plan_label: str = ""
+    summary: str = ""
+    note: str = ""
+    credits_label: str = ""
+    source: str = ""
+    fetched_at: str = ""
+    groups: list[CLIQuotaGroup] = field(default_factory=list)
+
+    def to_dict(self) -> dict[str, Any]:
+        return {
+            "provider": self.provider,
+            "display_name": self.display_name,
+            "available": self.available,
+            "plan_label": self.plan_label,
+            "summary": self.summary,
+            "note": self.note,
+            "credits_label": self.credits_label,
+            "source": self.source,
+            "fetched_at": self.fetched_at,
+            "groups": [g.to_dict() for g in self.groups],
         }
 
 
@@ -358,6 +428,560 @@ async def detect_all_cli_providers() -> dict[str, CLIProviderStatus]:
         "codex_cli": codex_st,
         "antigravity_cli": agy_st,
     }
+
+
+# ---------------------------------------------------------------------------
+# Official Read-Only CLI Quota / Rate-Limit Probes (Desktop Only)
+# ---------------------------------------------------------------------------
+
+_CLI_QUOTA_CACHE_TTL_SEC = 45.0
+_CLI_QUOTA_CACHE: tuple[float, dict[str, CLIQuotaInfo]] | None = None
+
+_CODEX_PLAN_LABELS: dict[str, str] = {
+    "free": "ChatGPT Free",
+    "go": "ChatGPT Go",
+    "plus": "ChatGPT Plus",
+    "pro": "ChatGPT Pro",
+    "prolite": "ChatGPT Pro Lite",
+    "promax": "ChatGPT Pro Max",
+    "team": "ChatGPT Team",
+    "business": "ChatGPT Business",
+    "enterprise": "ChatGPT Enterprise",
+    "edu": "ChatGPT Edu",
+    "edu_plus": "ChatGPT Edu Plus",
+    "edu_pro": "ChatGPT Edu Pro",
+}
+
+_AGY_GROUP_LABELS: dict[str, str] = {
+    "gemini models": "Gemini 系列模型",
+    "claude and gpt models": "Claude / GPT 系列模型",
+}
+
+
+def clear_cli_quota_cache() -> None:
+    """Clear the in-memory CLI quota snapshot cache."""
+    global _CLI_QUOTA_CACHE
+    _CLI_QUOTA_CACHE = None
+
+
+def _utc_now(now: datetime | None = None) -> datetime:
+    if now is None:
+        return datetime.now(timezone.utc)
+    if now.tzinfo is None:
+        return now.replace(tzinfo=timezone.utc)
+    return now.astimezone(timezone.utc)
+
+
+def _iso_utc(dt: datetime) -> str:
+    return dt.astimezone(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+
+
+def _parse_iso_utc(raw: str) -> datetime | None:
+    text = (raw or "").strip()
+    if not text:
+        return None
+    if text.endswith("Z"):
+        text = text[:-1] + "+00:00"
+    try:
+        dt = datetime.fromisoformat(text)
+    except ValueError:
+        return None
+    if dt.tzinfo is None:
+        dt = dt.replace(tzinfo=timezone.utc)
+    return dt.astimezone(timezone.utc)
+
+
+def _format_reset_hint(reset_dt: datetime | None, *, now: datetime | None = None) -> str:
+    if reset_dt is None:
+        return ""
+    ref = _utc_now(now)
+    secs = int((reset_dt - ref).total_seconds())
+    if secs <= 60:
+        return "即将刷新"
+    total_mins = secs // 60
+    if total_mins < 60:
+        return f"约 {total_mins} 分钟后刷新"
+    total_hours, mins = divmod(total_mins, 60)
+    if total_hours < 24:
+        return f"约 {total_hours} 小时 {mins} 分后刷新" if mins else f"约 {total_hours} 小时后刷新"
+    days, hours = divmod(total_hours, 24)
+    return f"约 {days} 天 {hours} 小时后刷新" if hours else f"约 {days} 天后刷新"
+
+
+def _format_codex_window(duration_mins: int | None, fallback_slot: str) -> tuple[str, str]:
+    if isinstance(duration_mins, int) and duration_mins > 0:
+        if duration_mins < 60:
+            return f"{duration_mins}m", f"{duration_mins} 分钟窗口"
+        if duration_mins == 300:
+            return "5h", "5 小时窗口"
+        if duration_mins < 1440 and duration_mins % 60 == 0:
+            hrs = duration_mins // 60
+            return f"{hrs}h", f"{hrs} 小时窗口"
+        if duration_mins == 10080:
+            return "weekly", "每周窗口"
+        if duration_mins == 43200:
+            return "30d", "30 天窗口"
+        if duration_mins % 1440 == 0:
+            days = duration_mins // 1440
+            return f"{days}d", f"{days} 天窗口"
+        hrs = max(1, round(duration_mins / 60))
+        return f"{hrs}h", f"约 {hrs} 小时窗口"
+    if fallback_slot == "primary":
+        return "primary", "主窗口额度"
+    return "secondary", "周期窗口额度"
+
+
+def _format_pct_short(value: float) -> str:
+    rounded = round(value, 1)
+    if abs(rounded - round(rounded)) < 0.05:
+        return f"{int(round(rounded))}%"
+    return f"{rounded:.1f}%"
+
+
+def _build_quota_summary(groups: list[CLIQuotaGroup]) -> str:
+    parts: list[str] = []
+    for grp in groups:
+        if not grp.buckets:
+            continue
+        short_group = grp.name
+        if "Gemini" in short_group:
+            short_group = "Gemini"
+        elif "Claude" in short_group:
+            short_group = "Claude/GPT"
+        elif short_group == "Codex 订阅额度":
+            short_group = ""
+        bucket_bits: list[str] = []
+        for b in grp.buckets[:2]:
+            win_tag = "周" if b.window == "weekly" else b.window
+            bucket_bits.append(f"{win_tag} {_format_pct_short(b.remaining_percent)}")
+        joined = " / ".join(bucket_bits)
+        parts.append(f"{short_group} {joined}".strip())
+    return " · ".join(parts)
+
+
+def parse_antigravity_usage_output(
+    raw_text: str,
+    *,
+    now: datetime | None = None,
+) -> CLIQuotaInfo:
+    """Parse official `agy usage --json` (or TSV fallback) into unified `CLIQuotaInfo`."""
+    ref_now = _utc_now(now)
+    info = CLIQuotaInfo(
+        provider="antigravity_cli",
+        display_name="Google Antigravity CLI",
+        plan_label="Google Antigravity",
+        source="agy usage --json",
+        fetched_at=_iso_utc(ref_now),
+    )
+    text = (raw_text or "").strip()
+    if not text:
+        info.note = "官方 agy usage 未返回额度信息。"
+        return info
+
+    # 1. Try structured JSON output from `agy usage --json`
+    parsed_json: dict[str, Any] | None = None
+    try:
+        obj = json.loads(text)
+        if isinstance(obj, dict):
+            parsed_json = obj
+    except json.JSONDecodeError:
+        for line in reversed(text.splitlines()):
+            s = line.strip()
+            if s.startswith("{") and s.endswith("}"):
+                try:
+                    obj = json.loads(s)
+                    if isinstance(obj, dict):
+                        parsed_json = obj
+                        break
+                except json.JSONDecodeError:
+                    continue
+
+    if parsed_json is not None:
+        cmd_data = (parsed_json.get("command") or {}).get("data")
+        if isinstance(cmd_data, dict) and isinstance(cmd_data.get("groups"), list):
+            groups: list[CLIQuotaGroup] = []
+            for raw_grp in cmd_data["groups"]:
+                if not isinstance(raw_grp, dict):
+                    continue
+                raw_name = str(raw_grp.get("name") or "").strip() or "Antigravity 模型"
+                display_grp = _AGY_GROUP_LABELS.get(raw_name.lower(), raw_name)
+                raw_desc = str(raw_grp.get("description") or "").strip()
+                if raw_desc.lower().startswith("models within this group:"):
+                    raw_desc = "含模型：" + raw_desc.split(":", 1)[1].strip()
+                buckets: list[CLIQuotaBucket] = []
+                for idx, raw_b in enumerate(raw_grp.get("buckets") or []):
+                    if not isinstance(raw_b, dict):
+                        continue
+                    frac = raw_b.get("remaining_fraction")
+                    if not isinstance(frac, (int, float)):
+                        continue
+                    clamped = max(0.0, min(1.0, float(frac)))
+                    rem_pct = round(clamped * 100.0, 1)
+                    used_pct = round(100.0 - rem_pct, 1)
+                    win = str(raw_b.get("window") or "").strip() or f"w{idx}"
+                    if win == "5h":
+                        label = "5 小时额度"
+                    elif win == "weekly":
+                        label = "每周额度"
+                    else:
+                        label = str(raw_b.get("name") or win).strip()
+                    reset_raw = str(raw_b.get("reset_time") or "").strip()
+                    reset_dt = _parse_iso_utc(reset_raw)
+                    buckets.append(
+                        CLIQuotaBucket(
+                            id=str(raw_b.get("id") or f"{raw_name}-{win}-{idx}"),
+                            label=label,
+                            window=win,
+                            remaining_percent=rem_pct,
+                            used_percent=used_pct,
+                            reset_at=_iso_utc(reset_dt) if reset_dt else reset_raw,
+                            reset_hint=_format_reset_hint(reset_dt, now=ref_now),
+                            description=str(raw_b.get("description") or "").strip(),
+                        )
+                    )
+                if buckets:
+                    groups.append(CLIQuotaGroup(name=display_grp, description=raw_desc, buckets=buckets))
+            if groups:
+                info.available = True
+                info.groups = groups
+                info.summary = _build_quota_summary(groups)
+                return info
+
+    # 2. Fallback: parse TSV lines from plain `agy usage`
+    # Example: "Gemini Models\tFive Hour Limit Remaining\t74%\t2026-12-12T12:46:02Z"
+    grouped: dict[str, CLIQuotaGroup] = {}
+    for idx, line in enumerate(text.splitlines()):
+        parts = [p.strip() for p in line.split("\t")]
+        if len(parts) < 3:
+            continue
+        raw_name, raw_bucket, raw_pct = parts[0], parts[1], parts[2]
+        m = re.search(r"(\d+(?:\.\d+)?)\s*%", raw_pct)
+        if not m:
+            continue
+        rem_pct = round(max(0.0, min(100.0, float(m.group(1)))), 1)
+        used_pct = round(100.0 - rem_pct, 1)
+        lower_b = raw_bucket.lower()
+        if "five hour" in lower_b or "5-hour" in lower_b or "5h" in lower_b:
+            win, label = "5h", "5 小时额度"
+        elif "week" in lower_b:
+            win, label = "weekly", "每周额度"
+        else:
+            win, label = f"b{idx}", raw_bucket
+        reset_raw = parts[3] if len(parts) >= 4 else ""
+        reset_dt = _parse_iso_utc(reset_raw)
+        display_grp = _AGY_GROUP_LABELS.get(raw_name.lower(), raw_name)
+        grp = grouped.setdefault(display_grp, CLIQuotaGroup(name=display_grp))
+        grp.buckets.append(
+            CLIQuotaBucket(
+                id=f"agy-{len(grouped)}-{len(grp.buckets)}",
+                label=label,
+                window=win,
+                remaining_percent=rem_pct,
+                used_percent=used_pct,
+                reset_at=_iso_utc(reset_dt) if reset_dt else reset_raw,
+                reset_hint=_format_reset_hint(reset_dt, now=ref_now),
+            )
+        )
+
+    if grouped:
+        info.available = True
+        info.source = "agy usage"
+        info.groups = list(grouped.values())
+        info.summary = _build_quota_summary(info.groups)
+        return info
+
+    info.note = "未能解析 agy usage 返回内容，请确认 Antigravity CLI 已登录并更新到最新版本。"
+    return info
+
+
+def parse_codex_rate_limits_payload(
+    payload: dict[str, Any],
+    *,
+    now: datetime | None = None,
+) -> CLIQuotaInfo:
+    """Parse official Codex `account/rateLimits/read` JSON-RPC result into `CLIQuotaInfo`."""
+    ref_now = _utc_now(now)
+    info = CLIQuotaInfo(
+        provider="codex_cli",
+        display_name="OpenAI Codex CLI",
+        source="codex app-server (account/rateLimits/read)",
+        fetched_at=_iso_utc(ref_now),
+    )
+    if not isinstance(payload, dict):
+        info.note = "Codex CLI 未返回有效的额度数据结构。"
+        return info
+
+    raw_snapshots: list[tuple[str, dict[str, Any]]] = []
+    by_id = payload.get("rateLimitsByLimitId")
+    if isinstance(by_id, dict) and by_id:
+        # Keep canonical "codex" bucket first if present
+        ordered_keys = sorted(by_id.keys(), key=lambda k: (0 if k == "codex" else 1, k))
+        for key in ordered_keys:
+            snap = by_id.get(key)
+            if isinstance(snap, dict):
+                raw_snapshots.append((str(key), snap))
+    elif isinstance(payload.get("rateLimits"), dict):
+        snap = payload["rateLimits"]
+        raw_snapshots.append((str(snap.get("limitId") or "codex"), snap))
+
+    groups: list[CLIQuotaGroup] = []
+    plan_label = ""
+    credits_label = ""
+    notes: list[str] = []
+
+    if payload.get("ordinaryUsageAllowed") is False:
+        notes.append("当前订阅额度已触达上限，建议暂时切换其他 CLI 或等待窗口刷新。")
+
+    for limit_key, snap in raw_snapshots:
+        raw_plan = str(snap.get("planType") or "").strip().lower()
+        if raw_plan and not plan_label:
+            plan_label = _CODEX_PLAN_LABELS.get(raw_plan, f"ChatGPT {raw_plan.title()}")
+
+        credits = snap.get("credits")
+        if isinstance(credits, dict) and not credits_label:
+            if credits.get("unlimited"):
+                credits_label = "附加额度：无限制"
+            elif credits.get("hasCredits") and credits.get("balance") not in (None, ""):
+                credits_label = f"附加余额：{credits['balance']}"
+
+        if snap.get("spendControlReached") is True or snap.get("rateLimitReachedType"):
+            warn = "已触发速率或消费上限，请等待窗口重置或合理分流任务。"
+            if warn not in notes:
+                notes.append(warn)
+
+        raw_limit_name = str(snap.get("limitName") or "").strip()
+        if raw_limit_name:
+            group_name = raw_limit_name
+        elif limit_key == "codex":
+            group_name = "Codex 订阅额度"
+        else:
+            group_name = f"Codex ({limit_key})"
+
+        group_desc = f"当前套餐：{plan_label}" if plan_label else ""
+        buckets: list[CLIQuotaBucket] = []
+        for slot in ("primary", "secondary"):
+            win_obj = snap.get(slot)
+            if not isinstance(win_obj, dict):
+                continue
+            used_raw = win_obj.get("usedPercent")
+            if not isinstance(used_raw, (int, float)):
+                continue
+            used_pct = round(max(0.0, min(100.0, float(used_raw))), 1)
+            rem_pct = round(100.0 - used_pct, 1)
+            dur = win_obj.get("windowDurationMins")
+            win_code, win_label = _format_codex_window(dur if isinstance(dur, int) else None, slot)
+            reset_ts = win_obj.get("resetsAt")
+            reset_dt = (
+                datetime.fromtimestamp(int(reset_ts), tz=timezone.utc)
+                if isinstance(reset_ts, (int, float)) and reset_ts > 0
+                else None
+            )
+            buckets.append(
+                CLIQuotaBucket(
+                    id=f"{limit_key}-{slot}",
+                    label=win_label,
+                    window=win_code,
+                    remaining_percent=rem_pct,
+                    used_percent=used_pct,
+                    reset_at=_iso_utc(reset_dt) if reset_dt else "",
+                    reset_hint=_format_reset_hint(reset_dt, now=ref_now),
+                )
+            )
+        if buckets:
+            groups.append(CLIQuotaGroup(name=group_name, description=group_desc, buckets=buckets))
+
+    info.plan_label = plan_label
+    info.credits_label = credits_label
+    if groups:
+        info.available = True
+        info.groups = groups
+        info.summary = _build_quota_summary(groups)
+        info.note = " ".join(notes)
+    else:
+        info.available = False
+        info.note = (
+            " ".join(notes)
+            or "当前 Codex 账号未返回订阅时间窗口额度（若使用 OpenAI API Key 登录，请在 OpenAI 控制台查看余额）。"
+        )
+    return info
+
+
+async def fetch_codex_quota(*, now: datetime | None = None) -> CLIQuotaInfo:
+    """Query official Codex CLI rate limits via ephemeral `codex app-server --stdio` JSON-RPC."""
+    ref_now = _utc_now(now)
+    found = resolve_codex_command()
+    if not found:
+        return CLIQuotaInfo(
+            provider="codex_cli",
+            display_name="OpenAI Codex CLI",
+            available=False,
+            note="未检测到本机 codex 命令，请先安装官方 Codex CLI。",
+            fetched_at=_iso_utc(ref_now),
+        )
+
+    prefix, _ = found
+    proc: asyncio.subprocess.Process | None = None
+    try:
+        proc = await asyncio.create_subprocess_exec(
+            *prefix,
+            "app-server",
+            "--stdio",
+            stdin=asyncio.subprocess.PIPE,
+            stdout=asyncio.subprocess.PIPE,
+            stderr=asyncio.subprocess.PIPE,
+            **_subprocess_creation_kwargs(),
+        )
+        assert proc.stdin is not None and proc.stdout is not None
+        messages = [
+            {
+                "jsonrpc": "2.0",
+                "id": 1,
+                "method": "initialize",
+                "params": {"clientInfo": {"name": "course-paper-writer", "version": __version__}},
+            },
+            {"jsonrpc": "2.0", "method": "initialized"},
+            {"jsonrpc": "2.0", "id": 2, "method": "account/rateLimits/read", "params": None},
+        ]
+        for msg in messages:
+            proc.stdin.write((json.dumps(msg, ensure_ascii=False) + "\n").encode("utf-8"))
+        await proc.stdin.drain()
+
+        deadline = time.monotonic() + 10.0
+        while True:
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                return CLIQuotaInfo(
+                    provider="codex_cli",
+                    display_name="OpenAI Codex CLI",
+                    available=False,
+                    note="查询 Codex 额度超时，请稍后点击刷新重试。",
+                    fetched_at=_iso_utc(ref_now),
+                )
+            raw_line = await asyncio.wait_for(proc.stdout.readline(), timeout=remaining)
+            if not raw_line:
+                break
+            line_str = raw_line.decode("utf-8", errors="replace").strip()
+            if not line_str or not line_str.startswith("{"):
+                continue
+            try:
+                obj = json.loads(line_str)
+            except json.JSONDecodeError:
+                continue
+            if not isinstance(obj, dict):
+                continue
+            if obj.get("id") == 2:
+                if "error" in obj:
+                    err = obj["error"]
+                    err_msg = err.get("message", str(err)) if isinstance(err, dict) else str(err)
+                    lower_err = err_msg.lower()
+                    if any(tok in lower_err for tok in ("auth", "login", "unauthorized", "unauthenticated", "api key")):
+                        hint = "当前 Codex 尚未完成 ChatGPT 订阅登录（或正在使用 API Key 计费），暂无订阅窗口额度可展示。"
+                    else:
+                        hint = f"Codex 额度接口返回异常：{err_msg[:180]}"
+                    return CLIQuotaInfo(
+                        provider="codex_cli",
+                        display_name="OpenAI Codex CLI",
+                        available=False,
+                        note=hint,
+                        fetched_at=_iso_utc(ref_now),
+                    )
+                result = obj.get("result")
+                return parse_codex_rate_limits_payload(result if isinstance(result, dict) else {}, now=ref_now)
+
+        stderr_text = ""
+        if proc.stderr is not None:
+            try:
+                err_b = await asyncio.wait_for(proc.stderr.read(), timeout=1.0)
+                stderr_text = err_b.decode("utf-8", errors="replace").strip()
+            except Exception:
+                pass
+        return CLIQuotaInfo(
+            provider="codex_cli",
+            display_name="OpenAI Codex CLI",
+            available=False,
+            note=stderr_text[:180] or "Codex app-server 提前退出，未获取到额度信息（请确认已完成 `codex login`）。",
+            fetched_at=_iso_utc(ref_now),
+        )
+    except asyncio.TimeoutError:
+        return CLIQuotaInfo(
+            provider="codex_cli",
+            display_name="OpenAI Codex CLI",
+            available=False,
+            note="查询 Codex 额度超时，请稍后重试。",
+            fetched_at=_iso_utc(ref_now),
+        )
+    except Exception as exc:
+        return CLIQuotaInfo(
+            provider="codex_cli",
+            display_name="OpenAI Codex CLI",
+            available=False,
+            note=f"读取 Codex 额度失败：{exc}",
+            fetched_at=_iso_utc(ref_now),
+        )
+    finally:
+        if proc is not None:
+            if proc.stdin is not None:
+                try:
+                    proc.stdin.close()
+                except Exception:
+                    pass
+            await _terminate_process_tree(proc)
+
+
+async def fetch_antigravity_quota(*, now: datetime | None = None) -> CLIQuotaInfo:
+    """Query official Antigravity CLI quota via `agy usage --json`."""
+    ref_now = _utc_now(now)
+    found = resolve_antigravity_command()
+    if not found:
+        return CLIQuotaInfo(
+            provider="antigravity_cli",
+            display_name="Google Antigravity CLI",
+            available=False,
+            note="未检测到本机 agy 命令，请先安装官方 Antigravity CLI。",
+            fetched_at=_iso_utc(ref_now),
+        )
+
+    prefix, _ = found
+    rc, out, err = await _run_probe_cmd([*prefix, "usage", "--json"], timeout_sec=16.0)
+    combined = (err + "\n" + out).lower()
+    if rc != 0:
+        if any(tok in combined for tok in ("auth", "login", "sign in", "unauthenticated")):
+            note = "尚未登录 Antigravity CLI，请先在终端运行 `agy` 完成 Google 官方登录。"
+        elif rc == 124:
+            note = "查询 Antigravity 额度超时，请检查网络后刷新重试。"
+        else:
+            first_err = (err or out).splitlines()[0].strip() if (err or out) else "未知错误"
+            note = f"读取 Antigravity 额度失败：{first_err[:180]}"
+        return CLIQuotaInfo(
+            provider="antigravity_cli",
+            display_name="Google Antigravity CLI",
+            available=False,
+            plan_label="Google Antigravity",
+            note=note,
+            fetched_at=_iso_utc(ref_now),
+        )
+    return parse_antigravity_usage_output(out, now=ref_now)
+
+
+async def fetch_all_cli_quotas(*, force_refresh: bool = False) -> tuple[dict[str, CLIQuotaInfo], bool]:
+    """Fetch official quota snapshots for all supported local CLIs with a polite short TTL cache."""
+    global _CLI_QUOTA_CACHE
+    now_mono = time.monotonic()
+    if not force_refresh and _CLI_QUOTA_CACHE is not None:
+        cached_at, cached_data = _CLI_QUOTA_CACHE
+        if (now_mono - cached_at) < _CLI_QUOTA_CACHE_TTL_SEC:
+            return cached_data, True
+
+    codex_q, agy_q = await asyncio.gather(
+        fetch_codex_quota(),
+        fetch_antigravity_quota(),
+    )
+    result: dict[str, CLIQuotaInfo] = {
+        "codex_cli": codex_q,
+        "antigravity_cli": agy_q,
+    }
+    _CLI_QUOTA_CACHE = (time.monotonic(), result)
+    return result, False
 
 
 def _normalize_tool_name(raw_name: str) -> str:

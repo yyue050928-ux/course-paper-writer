@@ -18,11 +18,16 @@ import {
   XCircle,
 } from "lucide-react";
 import { api } from "../api";
-import type { CLIProviderStatus, LLMProviderType, ModelSettingsInfo } from "../types";
+import type { CLIProviderStatus, CLIQuotaInfo, LLMProviderType, ModelSettingsInfo } from "../types";
+import { CLIQuotaOverview, type CLITarget } from "./CLIQuotaOverview";
 
 interface Props {
   open: boolean;
   initialSettings: ModelSettingsInfo | null;
+  initialTab?: "api" | "cli";
+  cliQuotas?: Record<CLITarget, CLIQuotaInfo> | null;
+  loadingCliQuotas?: boolean;
+  onRefreshCliQuotas?: (forceRefresh?: boolean) => Promise<void> | void;
   onClose: () => void;
   onSaved: (next: ModelSettingsInfo) => void;
 }
@@ -68,14 +73,23 @@ const PROVIDER_PRESETS = [
 
 const PRESET_URLS = new Set<string>(PROVIDER_PRESETS.map((p) => p.baseUrl));
 
-type CLITarget = "codex_cli" | "antigravity_cli";
-
-export function SettingsModal({ open, initialSettings, onClose, onSaved }: Props) {
+export function SettingsModal({
+  open,
+  initialSettings,
+  initialTab,
+  cliQuotas: externalCliQuotas,
+  loadingCliQuotas: externalLoadingCliQuotas,
+  onRefreshCliQuotas,
+  onClose,
+  onSaved,
+}: Props) {
   const [backendTab, setBackendTab] = useState<"api" | "cli">("api");
   const [cliProvider, setCliProvider] = useState<CLITarget>("codex_cli");
   const [cliModel, setCliModel] = useState("");
   const [cliStatuses, setCliStatuses] = useState<Record<CLITarget, CLIProviderStatus> | null>(null);
   const [loadingCliStatus, setLoadingCliStatus] = useState(false);
+  const [localCliQuotas, setLocalCliQuotas] = useState<Record<CLITarget, CLIQuotaInfo> | null>(null);
+  const [localLoadingCliQuotas, setLocalLoadingCliQuotas] = useState(false);
 
   const [customMode, setCustomMode] = useState(false);
   const [baseUrl, setBaseUrl] = useState("https://api.deepseek.com/v1");
@@ -98,6 +112,9 @@ export function SettingsModal({ open, initialSettings, onClose, onSaved }: Props
 
   const baseUrlRef = useRef<HTMLInputElement | null>(null);
   const cliBackendsEnabled = Boolean(initialSettings?.cli_backends_enabled);
+  const cliQuotas = externalCliQuotas !== undefined ? externalCliQuotas : localCliQuotas;
+  const loadingCliQuotas =
+    externalLoadingCliQuotas !== undefined ? externalLoadingCliQuotas : localLoadingCliQuotas;
 
   const refreshCliStatus = useCallback(async () => {
     if (!cliBackendsEnabled) return;
@@ -112,12 +129,37 @@ export function SettingsModal({ open, initialSettings, onClose, onSaved }: Props
     }
   }, [cliBackendsEnabled]);
 
+  const refreshCliQuotas = useCallback(
+    async (forceRefresh = false) => {
+      if (!cliBackendsEnabled) return;
+      if (onRefreshCliQuotas) {
+        await onRefreshCliQuotas(forceRefresh);
+        return;
+      }
+      setLocalLoadingCliQuotas(true);
+      try {
+        const res = await api.getCliQuota(forceRefresh);
+        setLocalCliQuotas(res.providers);
+      } catch {
+        // Keep modal usable even if quota fetch fails transiently
+      } finally {
+        setLocalLoadingCliQuotas(false);
+      }
+    },
+    [cliBackendsEnabled, onRefreshCliQuotas]
+  );
+
   useEffect(() => {
     if (!open || !initialSettings) return;
     const initProvider = initialSettings.llm_provider || "api";
-    if (initialSettings.cli_backends_enabled && (initProvider === "codex_cli" || initProvider === "antigravity_cli")) {
-      setBackendTab("cli");
-      setCliProvider(initProvider);
+    if (
+      initialSettings.cli_backends_enabled &&
+      (initialTab === "cli" || initProvider === "codex_cli" || initProvider === "antigravity_cli")
+    ) {
+      setBackendTab(initialTab === "api" ? "api" : "cli");
+      if (initProvider === "codex_cli" || initProvider === "antigravity_cli") {
+        setCliProvider(initProvider);
+      }
     } else {
       setBackendTab("api");
     }
@@ -137,13 +179,19 @@ export function SettingsModal({ open, initialSettings, onClose, onSaved }: Props
     setContactEmail(initialSettings.academic_contact_email || "");
     setTestResult(null);
     setError("");
-  }, [open, initialSettings]);
+  }, [open, initialSettings, initialTab]);
 
   useEffect(() => {
     if (open && cliBackendsEnabled && backendTab === "cli" && !cliStatuses && !loadingCliStatus) {
       void refreshCliStatus();
     }
   }, [open, cliBackendsEnabled, backendTab, cliStatuses, loadingCliStatus, refreshCliStatus]);
+
+  useEffect(() => {
+    if (open && cliBackendsEnabled && backendTab === "cli" && !cliQuotas && !loadingCliQuotas) {
+      void refreshCliQuotas(false);
+    }
+  }, [open, cliBackendsEnabled, backendTab, cliQuotas, loadingCliQuotas, refreshCliQuotas]);
 
   if (!open) return null;
 
@@ -558,10 +606,28 @@ export function SettingsModal({ open, initialSettings, onClose, onSaved }: Props
                       <div className="mt-1.5 text-[11px] leading-snug text-stone-600">
                         {st?.status_detail || item.desc}
                       </div>
+                      {cliQuotas?.[item.id]?.available && cliQuotas[item.id].summary && (
+                        <div className="mt-1.5 w-full truncate rounded-lg bg-white/80 px-2 py-0.5 font-mono text-[10px] text-claude-700 ring-1 ring-stone-200/70">
+                          余量：{cliQuotas[item.id].summary}
+                        </div>
+                      )}
                     </button>
                   );
                 })}
               </div>
+
+              {/* Official CLI Quota Remaining Overview */}
+              <CLIQuotaOverview
+                quotas={cliQuotas}
+                loading={loadingCliQuotas}
+                selectedProvider={cliProvider}
+                onSelectProvider={(p) => {
+                  setCliProvider(p);
+                  setCliModel("");
+                  setTestResult(null);
+                }}
+                onRefresh={() => void refreshCliQuotas(true)}
+              />
 
               {/* Install / Login Guidance when selected CLI is not ready */}
               {selectedCliStatus && !selectedCliStatus.ready && (

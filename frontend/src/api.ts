@@ -3,6 +3,7 @@ import type {
   ArtifactItem,
   AuthUser,
   CitationStyleType,
+  CLIQuotaResponse,
   CLIStatusResponse,
   DisciplineType,
   HealthInfo,
@@ -82,6 +83,9 @@ export const api = {
   getSettings: () => apiFetch<ModelSettingsInfo>("/api/settings"),
 
   getCliStatus: () => apiFetch<CLIStatusResponse>("/api/cli/status"),
+
+  getCliQuota: (refresh = false) =>
+    apiFetch<CLIQuotaResponse>(`/api/cli/quota${refresh ? "?refresh=true" : ""}`),
 
   saveSettings: (payload: SaveModelSettingsPayload) =>
     apiFetch<ModelSettingsInfo>("/api/settings", {
