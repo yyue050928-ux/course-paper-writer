@@ -1,4 +1,4 @@
-# Course Paper Writer — 面向全体本科生的课程论文 · 实验报告 · 课程设计协作 Agent
+# Course Paper Writer — 面向大学生的课程论文 · 实验报告 · 课程设计协作 Agent
 
 面向高校全体本科生（文/理/工/医/经管全学科）的**结课论文、实验报告、课程设计报告**开源写作工作台。  
 支持 **原生桌面客户端（PyWebView，Windows / macOS 双击即用）**、**公网多用户 Web 部署（Docker Compose）** 与 **Codex 风格命令行终端 CLI**「一源三端」。
