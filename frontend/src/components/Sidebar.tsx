@@ -3,7 +3,6 @@ import {
   FileText,
   GraduationCap,
   KeyRound,
-  LogOut,
   Plus,
   Trash2,
   UploadCloud,
@@ -30,7 +29,6 @@ interface Props {
   onDeleteSession: (id: string) => void;
   onUploadFiles: (files: FileList | File[]) => void;
   onOpenSettings?: () => void;
-  onLogout: () => void;
 }
 
 const DOT_COLORS: Record<string, string> = {
@@ -59,7 +57,6 @@ export function Sidebar({
   onDeleteSession,
   onUploadFiles,
   onOpenSettings,
-  onLogout,
 }: Props) {
   const fileInputRef = useRef<HTMLInputElement | null>(null);
 
@@ -223,33 +220,22 @@ export function Sidebar({
         <div className="flex items-center justify-between gap-2">
           <div className="flex min-w-0 items-center gap-2.5">
             <div className="brand-gradient-bg flex h-8 w-8 shrink-0 items-center justify-center rounded-full text-xs font-bold text-white">
-              {desktopMode ? "本" : user.username.slice(0, 1).toUpperCase()}
+              {desktopMode ? "本" : "学"}
             </div>
             <div className="min-w-0">
               <div className="truncate text-xs font-semibold text-slate-800">
-                {desktopMode ? "桌面写作空间" : user.username}
+                {desktopMode ? "桌面写作空间" : "学术写作空间"}
               </div>
               <div className="truncate text-[10px] text-slate-400">
                 {desktopMode
                   ? "本地数据隐私保存"
-                  : user.student_id || "本科生账号"}
+                  : user.student_id || "免登录独立工作台"}
               </div>
             </div>
           </div>
-          {desktopMode ? (
-            <span className="shrink-0 rounded-full bg-violet-50 px-2 py-0.5 text-[10px] font-medium text-violet-500 ring-1 ring-violet-100">
-              本地版
-            </span>
-          ) : (
-            <button
-              type="button"
-              title="退出登录"
-              onClick={onLogout}
-              className="rounded-lg p-1.5 text-slate-400 transition hover:bg-pink-50 hover:text-pink-600"
-            >
-              <LogOut className="h-4 w-4" />
-            </button>
-          )}
+          <span className="shrink-0 rounded-full bg-violet-50 px-2 py-0.5 text-[10px] font-medium text-violet-500 ring-1 ring-violet-100">
+            {desktopMode ? "本地版" : "免登录"}
+          </span>
         </div>
 
         {/* Verified GitHub Author Attribution */}

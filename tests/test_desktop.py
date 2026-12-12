@@ -142,6 +142,18 @@ def test_desktop_auto_login_gate(base_settings: Settings) -> None:
             assert me.status_code == 200
             assert me.json()["user"]["username"] == "desktop_student"
 
+        # Passwordless guest entry works in web mode and isolates distinct visitors
+        async with httpx.AsyncClient(transport=httpx.ASGITransport(app=web_app), base_url="http://test") as wc:
+            g1 = await wc.post("/api/auth/guest")
+            g2 = await wc.post("/api/auth/guest")
+            assert g1.status_code == 200 and g2.status_code == 200
+            u1, u2 = g1.json()["user"], g2.json()["user"]
+            assert u1["role"] == "guest" and u2["role"] == "guest"
+            assert u1["user_id"] != u2["user_id"]
+            me_g1 = await wc.get("/api/auth/me", headers={"Authorization": f"Bearer {g1.json()['token']}"})
+            assert me_g1.status_code == 200
+            assert me_g1.json()["user"]["user_id"] == u1["user_id"]
+
     asyncio.run(_run())
 
 

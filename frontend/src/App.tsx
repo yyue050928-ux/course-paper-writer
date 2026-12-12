@@ -20,9 +20,9 @@ import {
 } from "lucide-react";
 import { api, getStoredToken, setStoredToken, streamChat } from "./api";
 import { ApprovalCard } from "./components/ApprovalCard";
-import { AuthModal } from "./components/AuthModal";
 import { ConfirmStepCard } from "./components/ConfirmStepCard";
 import { InspectorPanel } from "./components/InspectorPanel";
+import { LaunchTransition } from "./components/LaunchTransition";
 import { MarkdownView } from "./components/MarkdownView";
 import { SettingsModal } from "./components/SettingsModal";
 import { Sidebar } from "./components/Sidebar";
@@ -46,7 +46,6 @@ import {
   DISCIPLINE_OPTIONS,
   SCENARIO_LABELS,
   SPECIALIST_SKILL_LABELS,
-  STAGE_LABELS,
   TOOL_LABELS,
   WORKFLOW_STAGES,
 } from "./types";
@@ -257,7 +256,9 @@ function ToolTraceChip({ trace }: { trace: ToolTraceItem }) {
 export default function App() {
   const [health, setHealth] = useState<HealthInfo | null>(null);
   const [user, setUser] = useState<AuthUser | null>(null);
-  const [authReady, setAuthReady] = useState(false);
+  const [bootError, setBootError] = useState("");
+  const [showLaunch, setShowLaunch] = useState(true);
+  const [workspaceEntered, setWorkspaceEntered] = useState(false);
 
   const [sessions, setSessions] = useState<SessionListItem[]>([]);
   const [activeSessionId, setActiveSessionId] = useState("");
@@ -314,40 +315,43 @@ export default function App() {
     [loadSessionDetail, refreshSessions]
   );
 
-  // Bootstrap health + auth check (with seamless auto-login in native desktop mode)
-  useEffect(() => {
-    (async () => {
-      let healthInfo: HealthInfo | null = null;
+  // Seamless passwordless workspace bootstrap (desktop local user or isolated web guest)
+  const bootstrapWorkspace = useCallback(async () => {
+    setBootError("");
+    const maxAttempts = 4;
+    for (let attempt = 0; attempt < maxAttempts; attempt += 1) {
       try {
-        healthInfo = await api.health();
+        const healthInfo = await api.health();
         setHealth(healthInfo);
+
+        if (getStoredToken()) {
+          try {
+            const me = await api.me();
+            setUser(me.user);
+            return;
+          } catch {
+            setStoredToken("");
+          }
+        }
+
+        const entry = healthInfo.desktop_mode
+          ? await api.desktopLogin()
+          : await api.guestLogin();
+        setStoredToken(entry.token);
+        setUser(entry.user);
+        return;
       } catch {
-        // backend may still be starting
-      }
-
-      let loggedIn = false;
-      if (getStoredToken()) {
-        try {
-          const me = await api.me();
-          setUser(me.user);
-          loggedIn = true;
-        } catch {
-          setStoredToken("");
+        if (attempt < maxAttempts - 1) {
+          await new Promise((r) => window.setTimeout(r, 550));
         }
       }
-
-      if (!loggedIn && healthInfo?.desktop_mode) {
-        try {
-          const desktopRes = await api.desktopLogin();
-          setStoredToken(desktopRes.token);
-          setUser(desktopRes.user);
-        } catch {
-          // fallback to auth modal if desktop login fails
-        }
-      }
-      setAuthReady(true);
-    })();
+    }
+    setBootError("未能连接到工作台后端服务，请稍候点击下方按钮重试。");
   }, []);
+
+  useEffect(() => {
+    void bootstrapWorkspace();
+  }, [bootstrapWorkspace]);
 
   // Load sessions & user model settings after login
   useEffect(() => {
@@ -622,82 +626,61 @@ export default function App() {
     }));
   };
 
-  if (!authReady) {
-    return (
-      <div className="aurora-canvas flex h-screen items-center justify-center">
-        <Loader2 className="h-6 w-6 animate-spin text-violet-500" />
-      </div>
-    );
-  }
-
-  if (!user) {
-    return (
-      <AuthModal
-        onSuccess={(u) => {
-          setUser(u);
-        }}
-      />
-    );
-  }
-
   return (
-    <div
-      className="aurora-canvas relative flex h-screen w-screen overflow-hidden"
-      onDragOver={(e) => {
-        e.preventDefault();
-        setDragOver(true);
-      }}
-      onDragLeave={(e) => {
-        if (e.currentTarget === e.target) setDragOver(false);
-      }}
-      onDrop={(e) => {
-        e.preventDefault();
-        setDragOver(false);
-        if (e.dataTransfer.files?.length) {
-          void handleUploadFiles(e.dataTransfer.files);
-        }
-      }}
-    >
-      {/* Full-window drag-and-drop frosted overlay */}
-      {dragOver && (
-        <div className="pointer-events-none absolute inset-0 z-50 flex items-center justify-center bg-violet-100/60 backdrop-blur-md">
-          <div className="glass-card flex flex-col items-center gap-3 rounded-3xl border-2 border-dashed border-violet-400 px-12 py-10">
-            <UploadCloud className="h-10 w-10 text-violet-500" />
-            <div className="text-base font-semibold text-slate-800">松开即可挂载课程资料</div>
-            <div className="text-xs text-slate-500">支持 PPTX · PDF · DOCX · CSV · XLSX · 源码</div>
-          </div>
-        </div>
-      )}
+    <div className="aurora-canvas relative h-screen w-screen overflow-hidden">
+      {user && (
+        <div
+          className={`cpw-workspace-shell relative flex h-full w-full overflow-hidden ${
+            workspaceEntered ? "cpw-workspace-entered" : "cpw-workspace-staged"
+          }`}
+          onDragOver={(e) => {
+            e.preventDefault();
+            setDragOver(true);
+          }}
+          onDragLeave={(e) => {
+            if (e.currentTarget === e.target) setDragOver(false);
+          }}
+          onDrop={(e) => {
+            e.preventDefault();
+            setDragOver(false);
+            if (e.dataTransfer.files?.length) {
+              void handleUploadFiles(e.dataTransfer.files);
+            }
+          }}
+        >
+          {/* Full-window drag-and-drop frosted overlay */}
+          {dragOver && (
+            <div className="pointer-events-none absolute inset-0 z-50 flex items-center justify-center bg-violet-100/60 backdrop-blur-md">
+              <div className="glass-card flex flex-col items-center gap-3 rounded-3xl border-2 border-dashed border-violet-400 px-12 py-10">
+                <UploadCloud className="h-10 w-10 text-violet-500" />
+                <div className="text-base font-semibold text-slate-800">松开即可挂载课程资料</div>
+                <div className="text-xs text-slate-500">支持 PPTX · PDF · DOCX · CSV · XLSX · 源码</div>
+              </div>
+            </div>
+          )}
 
-      {/* Toast Notification */}
-      {toast && (
-        <div className="glass-card fixed top-16 left-1/2 z-50 -translate-x-1/2 rounded-full border-violet-200 px-4 py-2 text-xs font-medium text-violet-800 shadow-lg">
-          {toast}
-        </div>
-      )}
+          {/* Toast Notification */}
+          {toast && (
+            <div className="glass-card fixed top-16 left-1/2 z-50 -translate-x-1/2 rounded-full border-violet-200 px-4 py-2 text-xs font-medium text-violet-800 shadow-lg">
+              {toast}
+            </div>
+          )}
 
-      {/* Left Sidebar */}
-      <Sidebar
-        user={user}
-        desktopMode={Boolean(health?.desktop_mode)}
-        modelSettings={modelSettings}
-        sessions={sessions}
-        activeSessionId={activeSessionId}
-        files={files}
-        uploading={uploading}
-        onNewSession={(sc) => void createAndOpenSession(sc)}
-        onSelectSession={(sid) => void loadSessionDetail(sid)}
-        onDeleteSession={(sid) => void handleDeleteSession(sid)}
-        onUploadFiles={(fl) => void handleUploadFiles(fl)}
-        onOpenSettings={() => setShowSettings(true)}
-        onLogout={() => {
-          setStoredToken("");
-          setUser(null);
-          setModelSettings(null);
-          setSessions([]);
-          setMessages([]);
-        }}
-      />
+          {/* Left Sidebar */}
+          <Sidebar
+            user={user}
+            desktopMode={Boolean(health?.desktop_mode)}
+            modelSettings={modelSettings}
+            sessions={sessions}
+            activeSessionId={activeSessionId}
+            files={files}
+            uploading={uploading}
+            onNewSession={(sc) => void createAndOpenSession(sc)}
+            onSelectSession={(sid) => void loadSessionDetail(sid)}
+            onDeleteSession={(sid) => void handleDeleteSession(sid)}
+            onUploadFiles={(fl) => void handleUploadFiles(fl)}
+            onOpenSettings={() => setShowSettings(true)}
+          />
 
       {/* In-App Model & API Settings Modal */}
       <SettingsModal
@@ -773,11 +756,6 @@ export default function App() {
                 </div>
               )}
             </div>
-            {sessionState?.stage && (
-              <span className="hidden shrink-0 whitespace-nowrap rounded-full bg-pink-50 px-2.5 py-0.5 text-[11px] font-medium text-pink-600 md:inline-flex">
-                {STAGE_LABELS[sessionState.stage]}
-              </span>
-            )}
           </div>
 
           <div className="flex shrink-0 items-center gap-2">
@@ -1176,6 +1154,18 @@ export default function App() {
             />
           </div>
         </>
+      )}
+        </div>
+      )}
+
+      {showLaunch && (
+        <LaunchTransition
+          ready={Boolean(user)}
+          error={bootError}
+          onRetry={() => void bootstrapWorkspace()}
+          onExitStart={() => setWorkspaceEntered(true)}
+          onComplete={() => setShowLaunch(false)}
+        />
       )}
     </div>
   );

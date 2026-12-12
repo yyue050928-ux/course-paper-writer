@@ -165,3 +165,196 @@ body,
   border-top: 1px solid var(--border-hairline);
   margin: 1rem 0;
 }
+
+/* === Launch Transition & Workspace Reveal Choreography === */
+@keyframes cpw-orb-drift-a {
+  0%, 100% {
+    transform: translate3d(0, 0, 0) scale(1);
+  }
+  50% {
+    transform: translate3d(28px, -18px, 0) scale(1.08);
+  }
+}
+
+@keyframes cpw-orb-drift-b {
+  0%, 100% {
+    transform: translate3d(0, 0, 0) scale(1);
+  }
+  50% {
+    transform: translate3d(-26px, 22px, 0) scale(1.06);
+  }
+}
+
+@keyframes cpw-orb-drift-c {
+  0%, 100% {
+    transform: translate3d(0, 0, 0) scale(0.96);
+  }
+  50% {
+    transform: translate3d(16px, 20px, 0) scale(1.06);
+  }
+}
+
+@keyframes cpw-orbit-cw {
+  from {
+    transform: rotate(0deg);
+  }
+  to {
+    transform: rotate(360deg);
+  }
+}
+
+@keyframes cpw-orbit-ccw {
+  from {
+    transform: rotate(360deg);
+  }
+  to {
+    transform: rotate(0deg);
+  }
+}
+
+@keyframes cpw-emblem-in {
+  0% {
+    opacity: 0;
+    transform: scale(0.72) translateY(14px);
+  }
+  100% {
+    opacity: 1;
+    transform: scale(1) translateY(0);
+  }
+}
+
+@keyframes cpw-rise-in {
+  0% {
+    opacity: 0;
+    transform: translateY(14px);
+  }
+  100% {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+
+@keyframes cpw-halo-breathe {
+  0%, 100% {
+    opacity: 0.45;
+    transform: scale(0.94);
+  }
+  50% {
+    opacity: 0.85;
+    transform: scale(1.08);
+  }
+}
+
+@keyframes cpw-sheen-sweep {
+  0% {
+    transform: translateX(-140%) skewX(-22deg);
+  }
+  100% {
+    transform: translateX(240%) skewX(-22deg);
+  }
+}
+
+.cpw-orb-a {
+  animation: cpw-orb-drift-a 6.5s ease-in-out infinite;
+}
+
+.cpw-orb-b {
+  animation: cpw-orb-drift-b 7.8s ease-in-out infinite;
+}
+
+.cpw-orb-c {
+  animation: cpw-orb-drift-c 8.4s ease-in-out infinite;
+}
+
+.cpw-orbit-cw {
+  animation: cpw-orbit-cw 13s linear infinite;
+}
+
+.cpw-orbit-ccw {
+  animation: cpw-orbit-ccw 17s linear infinite;
+}
+
+.cpw-halo-breathe {
+  animation: cpw-halo-breathe 2.6s ease-in-out infinite;
+}
+
+.cpw-emblem-in {
+  animation: cpw-emblem-in 680ms cubic-bezier(0.22, 1, 0.36, 1) both;
+}
+
+.cpw-rise-in {
+  animation: cpw-rise-in 620ms cubic-bezier(0.22, 1, 0.36, 1) both;
+}
+
+.cpw-sheen-bar {
+  animation: cpw-sheen-sweep 1.25s cubic-bezier(0.4, 0, 0.2, 1) 0.45s 1 both;
+}
+
+.cpw-launch-overlay {
+  transition:
+    opacity 540ms cubic-bezier(0.22, 1, 0.36, 1),
+    filter 540ms cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+.cpw-launch-overlay-exit {
+  opacity: 0;
+  filter: blur(10px);
+  pointer-events: none;
+}
+
+.cpw-launch-stage {
+  transition:
+    opacity 460ms cubic-bezier(0.22, 1, 0.36, 1),
+    transform 540ms cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+.cpw-launch-stage-exit {
+  opacity: 0;
+  transform: scale(1.06) translateY(-12px);
+}
+
+.cpw-workspace-shell {
+  transition:
+    opacity 560ms cubic-bezier(0.22, 1, 0.36, 1),
+    transform 580ms cubic-bezier(0.22, 1, 0.36, 1),
+    filter 560ms cubic-bezier(0.22, 1, 0.36, 1);
+  will-change: opacity, transform, filter;
+}
+
+.cpw-workspace-staged {
+  opacity: 0;
+  transform: scale(0.978) translateY(8px);
+  filter: blur(6px);
+}
+
+.cpw-workspace-entered {
+  opacity: 1;
+  transform: scale(1) translateY(0);
+  filter: blur(0);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .cpw-orb-a,
+  .cpw-orb-b,
+  .cpw-orb-c,
+  .cpw-orbit-cw,
+  .cpw-orbit-ccw,
+  .cpw-halo-breathe,
+  .cpw-emblem-in,
+  .cpw-rise-in,
+  .cpw-sheen-bar {
+    animation: none !important;
+  }
+
+  .cpw-launch-overlay,
+  .cpw-launch-stage,
+  .cpw-workspace-shell {
+    transition-duration: 180ms !important;
+  }
+
+  .cpw-workspace-staged,
+  .cpw-launch-stage-exit {
+    transform: none !important;
+    filter: none !important;
+  }
+}

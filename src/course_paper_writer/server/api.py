@@ -199,7 +199,7 @@ def create_app(
             raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="账号不存在或已失效。")
         return user
 
-    app = FastAPI(title="Course Paper Writer API", version="0.2.1")
+    app = FastAPI(title="Course Paper Writer API", version="0.2.2")
     app.add_middleware(
         CORSMiddleware,
         allow_origins=list(cfg.cors_origins),
@@ -254,6 +254,19 @@ def create_app(
         if not cfg.desktop_mode:
             raise HTTPException(status_code=403, detail="仅本地桌面客户端支持自动登录。")
         user = auth_store.get_or_create_desktop_user()
+        jwt_token = create_jwt({"sub": user.user_id, "username": user.username}, cfg.jwt_secret, cfg.jwt_expire_hours)
+        return {
+            "token": jwt_token,
+            "user": user.to_public_dict(),
+        }
+
+    @app.post("/api/auth/guest")
+    async def guest_login() -> dict[str, Any]:
+        user = (
+            auth_store.get_or_create_desktop_user()
+            if cfg.desktop_mode
+            else auth_store.create_guest_user()
+        )
         jwt_token = create_jwt({"sub": user.user_id, "username": user.username}, cfg.jwt_secret, cfg.jwt_expire_hours)
         return {
             "token": jwt_token,

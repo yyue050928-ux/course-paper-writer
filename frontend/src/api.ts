@@ -69,6 +69,11 @@ export const api = {
       method: "POST",
     }),
 
+  guestLogin: () =>
+    apiFetch<{ token: string; user: AuthUser }>("/api/auth/guest", {
+      method: "POST",
+    }),
+
   me: () => apiFetch<{ user: AuthUser }>("/api/auth/me"),
 
   getSettings: () => apiFetch<ModelSettingsInfo>("/api/settings"),

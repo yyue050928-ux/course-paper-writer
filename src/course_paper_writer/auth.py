@@ -232,6 +232,17 @@ class AuthStore:
             role="desktop",
         )
 
+    def create_guest_user(self) -> UserRecord:
+        """Create an isolated workspace user for passwordless direct entry."""
+        suffix = secrets.token_hex(4)
+        return self.register_user(
+            username=f"workspace_{suffix}",
+            password=secrets.token_urlsafe(24),
+            student_id="免登录工作台",
+            email="",
+            role="guest",
+        )
+
     def get_user_settings(self, user_id: str) -> UserModelSettings:
         with self._connect() as conn:
             row = conn.execute("SELECT * FROM user_settings WHERE user_id = ?", (user_id,)).fetchone()
