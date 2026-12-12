@@ -203,7 +203,7 @@ export interface StreamHandlers {
 
 export async function streamChat(
   sessionId: string,
-  payload: { message: string },
+  payload: { message: string; reasoning_effort?: "off" | "low" | "medium" | "high" },
   handlers: StreamHandlers,
   signal?: AbortSignal
 ): Promise<void> {

@@ -71,6 +71,7 @@ class RenameSessionBody(BaseModel):
 
 class ChatBody(BaseModel):
     message: str = Field(min_length=1, max_length=20_000)
+    reasoning_effort: Literal["off", "low", "medium", "high"] | None = None
 
 
 class ApprovalBody(BaseModel):
@@ -207,7 +208,7 @@ def create_app(
             raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="账号不存在或已失效。")
         return user
 
-    app = FastAPI(title="Course Paper Writer API", version="0.2.3")
+    app = FastAPI(title="Course Paper Writer API", version="0.3.0")
     app.add_middleware(
         CORSMiddleware,
         allow_origins=list(cfg.cors_origins),
@@ -573,6 +574,7 @@ def create_app(
                 detail="尚未配置大模型 API Key，请先点击右上角「模型设置」填写你的 API Key 后再开始写作。",
             )
         agent = build_agent(session_id, effective_cfg=effective_cfg)
+        agent.reasoning_effort = body.reasoning_effort
 
         queue: asyncio.Queue[str | None] = asyncio.Queue()
 

@@ -76,7 +76,9 @@ class CourseworkAgent:
         self.tools = ToolRegistry(self.settings, self.prompts, self.store)
         self.approval_policy = approval_policy or ApprovalPolicy(mode="confirm")
         self._client = client
-
+        # Optional thinking strength: "off" | "low" | "medium" | "high" (None = provider default)
+        self.reasoning_effort: str | None = None
+        self._reasoning_unsupported = False
     def _get_client(self) -> Any:
         if self._client is None:
             if not self.settings.llm_api_key:
@@ -134,7 +136,20 @@ class CourseworkAgent:
         if stream:
             kwargs["stream"] = True
 
-        response = await client.chat.completions.create(**kwargs)
+        effort = self.reasoning_effort
+        if effort and effort != "off" and not self._reasoning_unsupported:
+            kwargs["reasoning_effort"] = effort
+
+        try:
+            response = await client.chat.completions.create(**kwargs)
+        except Exception as exc:
+            # Providers / models without reasoning support reject the parameter: retry once without it.
+            if "reasoning_effort" in kwargs and "reasoning" in str(exc).lower():
+                self._reasoning_unsupported = True
+                kwargs.pop("reasoning_effort", None)
+                response = await client.chat.completions.create(**kwargs)
+            else:
+                raise
 
         # Streamed path (OpenAI AsyncStream / any async iterator of chunks)
         if stream and hasattr(response, "__aiter__"):

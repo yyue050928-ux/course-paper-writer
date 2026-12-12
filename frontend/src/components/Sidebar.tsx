@@ -36,10 +36,10 @@ interface Props {
 }
 
 const DOT_COLORS: Record<string, string> = {
-  term_paper: "bg-blue-400",
-  lab_report: "bg-violet-400",
-  course_design: "bg-pink-400",
-  polish_and_defense: "bg-indigo-400",
+  term_paper: "bg-claude-500",
+  lab_report: "bg-amber-600",
+  course_design: "bg-emerald-600",
+  polish_and_defense: "bg-stone-500",
 };
 
 function formatSize(bytes: number): string {
@@ -106,14 +106,14 @@ export function Sidebar({
     <aside className="glass-panel flex h-full w-[272px] shrink-0 flex-col border-y-0 border-l-0">
       {/* Brand Header */}
       <div className="flex items-center gap-2.5 px-5 pt-5 pb-4">
-        <div className="brand-gradient-bg flex h-9 w-9 items-center justify-center rounded-xl text-white shadow-sm shadow-violet-300/50">
+        <div className="brand-gradient-bg flex h-9 w-9 items-center justify-center rounded-xl text-white shadow-sm shadow-claude-300/50">
           <GraduationCap className="h-5 w-5" />
         </div>
         <div className="min-w-0">
-          <div className="truncate text-sm font-bold tracking-tight text-slate-900">
+          <div className="truncate text-sm font-bold tracking-tight text-stone-900">
             Course Paper Writer
           </div>
-          <div className="text-[11px] text-slate-400">本科课程写作协作空间</div>
+          <div className="text-[11px] text-stone-400">本科课程写作协作空间</div>
         </div>
       </div>
 
@@ -122,7 +122,7 @@ export function Sidebar({
         <button
           type="button"
           onClick={() => onNewSession()}
-          className="brand-gradient-bg flex w-full items-center justify-center gap-1.5 rounded-xl py-2.5 text-xs font-semibold text-white shadow-sm shadow-violet-300/40 transition hover:opacity-95"
+          className="brand-gradient-bg flex w-full items-center justify-center gap-1.5 rounded-xl py-2.5 text-xs font-semibold text-white shadow-sm shadow-claude-300/40 transition hover:opacity-95"
         >
           <Plus className="h-4 w-4" />
           新建课程写作任务
@@ -131,12 +131,12 @@ export function Sidebar({
 
       {/* Session List */}
       <div className="flex-1 overflow-y-auto px-3 py-1">
-        <div className="mb-1.5 px-2 text-[11px] font-medium tracking-wide text-slate-400">
+        <div className="mb-1.5 px-2 text-[11px] font-medium tracking-wide text-stone-400">
           最近课程任务
         </div>
         <div className="space-y-1">
           {sessions.length === 0 ? (
-            <div className="rounded-xl px-3 py-4 text-center text-xs text-slate-400">
+            <div className="rounded-xl px-3 py-4 text-center text-xs text-stone-400">
               点击上方按钮开启第一篇任务
             </div>
           ) : (
@@ -153,8 +153,8 @@ export function Sidebar({
                   }}
                   className={`group flex cursor-pointer items-center justify-between gap-1 rounded-xl px-3 py-2.5 transition ${
                     active
-                      ? "bg-gradient-to-r from-blue-50/90 via-violet-50/90 to-pink-50/70 text-slate-900 ring-1 ring-violet-200/80"
-                      : "text-slate-600 hover:bg-white/70 hover:text-slate-900"
+                      ? "bg-claude-50/95 text-stone-900 ring-1 ring-claude-200/90"
+                      : "text-stone-600 hover:bg-white/70 hover:text-stone-900"
                   }`}
                 >
                   <div className="min-w-0 flex-1">
@@ -180,14 +180,14 @@ export function Sidebar({
                               cancelRename();
                             }
                           }}
-                          className="w-full min-w-0 rounded-lg border border-violet-300 bg-white px-2 py-1 text-xs font-medium text-slate-800 outline-none focus:ring-2 focus:ring-violet-200"
+                          className="w-full min-w-0 rounded-lg border border-claude-300 bg-white px-2 py-1 text-xs font-medium text-stone-800 outline-none focus:ring-2 focus:ring-claude-200"
                         />
                         <button
                           type="button"
                           title="保存名称"
                           disabled={savingRename}
                           onClick={() => void commitRename(s)}
-                          className="rounded-md p-1 text-teal-600 transition hover:bg-teal-50 disabled:opacity-40"
+                          className="rounded-md p-1 text-emerald-700 transition hover:bg-teal-50 disabled:opacity-40"
                         >
                           <Check className="h-3.5 w-3.5" />
                         </button>
@@ -196,7 +196,7 @@ export function Sidebar({
                           title="取消"
                           disabled={savingRename}
                           onClick={cancelRename}
-                          className="rounded-md p-1 text-slate-400 transition hover:bg-slate-100 hover:text-slate-600"
+                          className="rounded-md p-1 text-stone-400 transition hover:bg-stone-100 hover:text-stone-600"
                         >
                           <X className="h-3.5 w-3.5" />
                         </button>
@@ -212,12 +212,12 @@ export function Sidebar({
                         >
                           <span
                             className={`h-2 w-2 shrink-0 rounded-full ${
-                              DOT_COLORS[s.scenario || ""] || "bg-slate-300"
+                              DOT_COLORS[s.scenario || ""] || "bg-stone-300"
                             }`}
                           />
                           <span className="truncate text-xs font-medium">{title}</span>
                         </div>
-                        <div className="mt-0.5 pl-4 text-[10px] text-slate-400">{scenLabel}</div>
+                        <div className="mt-0.5 pl-4 text-[10px] text-stone-400">{scenLabel}</div>
                       </>
                     )}
                   </div>
@@ -230,7 +230,7 @@ export function Sidebar({
                           e.stopPropagation();
                           startRename(s);
                         }}
-                        className="rounded-lg p-1 text-slate-400 transition hover:bg-violet-50 hover:text-violet-600"
+                        className="rounded-lg p-1 text-stone-400 transition hover:bg-claude-50 hover:text-claude-600"
                       >
                         <Pencil className="h-3.5 w-3.5" />
                       </button>
@@ -241,7 +241,7 @@ export function Sidebar({
                           e.stopPropagation();
                           onDeleteSession(s.session_id);
                         }}
-                        className="rounded-lg p-1 text-slate-400 transition hover:bg-rose-50 hover:text-rose-500"
+                        className="rounded-lg p-1 text-stone-400 transition hover:bg-rose-50 hover:text-rose-500"
                       >
                         <Trash2 className="h-3.5 w-3.5" />
                       </button>
@@ -255,14 +255,14 @@ export function Sidebar({
       </div>
 
       {/* Course Materials Dropzone */}
-      <div className="border-t border-violet-100/80 px-4 py-3">
+      <div className="border-t border-stone-200/80 px-4 py-3">
         <div className="mb-2 flex items-center justify-between">
-          <span className="text-[11px] font-medium text-slate-500">当前课程资料（{files.length}）</span>
+          <span className="text-[11px] font-medium text-stone-500">当前课程资料（{files.length}）</span>
           <button
             type="button"
             disabled={uploading}
             onClick={() => fileInputRef.current?.click()}
-            className="inline-flex items-center gap-1 rounded-lg bg-violet-50 px-2 py-0.5 text-[11px] font-medium text-violet-600 transition hover:bg-violet-100 disabled:opacity-40"
+            className="inline-flex items-center gap-1 rounded-lg bg-claude-50 px-2 py-0.5 text-[11px] font-medium text-claude-600 transition hover:bg-claude-100 disabled:opacity-40"
           >
             <UploadCloud className="h-3 w-3" />
             {uploading ? "上传中…" : "上传"}
@@ -284,7 +284,7 @@ export function Sidebar({
         {files.length === 0 ? (
           <div
             onClick={() => !uploading && fileInputRef.current?.click()}
-            className="cursor-pointer rounded-xl border border-dashed border-violet-200/90 bg-white/60 px-3 py-2.5 text-center text-[11px] text-slate-400 transition hover:border-violet-400 hover:text-violet-600"
+            className="cursor-pointer rounded-xl border border-dashed border-claude-200/90 bg-white/60 px-3 py-2.5 text-center text-[11px] text-stone-400 transition hover:border-claude-400 hover:text-claude-600"
           >
             拖入课件 PPT / 指导书 / 数据表 / 源码
           </div>
@@ -293,13 +293,13 @@ export function Sidebar({
             {files.map((f) => (
               <div
                 key={f.name}
-                className="flex items-center justify-between rounded-lg bg-white/80 px-2.5 py-1.5 text-[11px] text-slate-700 ring-1 ring-violet-100/70"
+                className="flex items-center justify-between rounded-lg bg-white/80 px-2.5 py-1.5 text-[11px] text-stone-700 ring-1 ring-stone-200/80/70"
               >
                 <span className="flex min-w-0 items-center gap-1.5">
-                  <FileText className="h-3 w-3 shrink-0 text-violet-400" />
+                  <FileText className="h-3 w-3 shrink-0 text-claude-400" />
                   <span className="truncate">{f.name}</span>
                 </span>
-                <span className="ml-2 shrink-0 text-[10px] text-slate-400">{formatSize(f.size)}</span>
+                <span className="ml-2 shrink-0 text-[10px] text-stone-400">{formatSize(f.size)}</span>
               </div>
             ))}
           </div>
@@ -307,26 +307,26 @@ export function Sidebar({
       </div>
 
       {/* Student Profile & Model API Key Status */}
-      <div className="border-t border-violet-100/80 bg-white/55 px-4 py-3">
+      <div className="border-t border-stone-200/80 bg-white/55 px-4 py-3">
         {onOpenSettings && (
           <button
             type="button"
             onClick={onOpenSettings}
-            className="mb-2.5 flex w-full items-center justify-between rounded-xl border border-violet-100/90 bg-white/85 px-3 py-2 text-left text-[11px] transition hover:border-violet-300 hover:bg-violet-50/50"
+            className="mb-2.5 flex w-full items-center justify-between rounded-xl border border-stone-200/85 bg-white/85 px-3 py-2 text-left text-[11px] transition hover:border-claude-300 hover:bg-claude-50/50"
           >
             <span className="flex min-w-0 items-center gap-2">
               <span
                 className={`h-2 w-2 shrink-0 rounded-full ${
-                  modelSettings?.has_effective_api_key ? "bg-teal-400" : "bg-pink-400"
+                  modelSettings?.has_effective_api_key ? "bg-emerald-500" : "bg-claude-400"
                 }`}
               />
-              <span className="truncate font-medium text-slate-700">
+              <span className="truncate font-medium text-stone-700">
                 {modelSettings?.has_effective_api_key
                   ? modelSettings.llm_model
                   : "配置模型与 API Key"}
               </span>
             </span>
-            <KeyRound className="ml-2 h-3.5 w-3.5 shrink-0 text-violet-500" />
+            <KeyRound className="ml-2 h-3.5 w-3.5 shrink-0 text-claude-500" />
           </button>
         )}
 
@@ -336,30 +336,30 @@ export function Sidebar({
               {desktopMode ? "本" : "学"}
             </div>
             <div className="min-w-0">
-              <div className="truncate text-xs font-semibold text-slate-800">
+              <div className="truncate text-xs font-semibold text-stone-800">
                 {desktopMode ? "桌面写作空间" : "学术写作空间"}
               </div>
-              <div className="truncate text-[10px] text-slate-400">
+              <div className="truncate text-[10px] text-stone-400">
                 {desktopMode
                   ? "本地数据隐私保存"
                   : user.student_id || "免登录独立工作台"}
               </div>
             </div>
           </div>
-          <span className="shrink-0 rounded-full bg-violet-50 px-2 py-0.5 text-[10px] font-medium text-violet-500 ring-1 ring-violet-100">
+          <span className="shrink-0 rounded-full bg-claude-50 px-2 py-0.5 text-[10px] font-medium text-claude-500 ring-1 ring-stone-200/80">
             {desktopMode ? "本地版" : "免登录"}
           </span>
         </div>
 
         {/* Verified GitHub Author Attribution */}
-        <div className="mt-2.5 flex items-center justify-between border-t border-violet-100/70 pt-2 text-[10px] text-slate-400">
+        <div className="mt-2.5 flex items-center justify-between border-t border-stone-200/70 pt-2 text-[10px] text-stone-400">
           <span>GitHub 认证作者</span>
           <a
             href="https://github.com/yyue050928-ux"
             target="_blank"
             rel="noopener noreferrer"
             title="访问作者 GitHub 主页 (https://github.com/yyue050928-ux)"
-            className="inline-flex items-center gap-1 rounded-full bg-white/85 px-2 py-0.5 font-medium text-slate-600 ring-1 ring-violet-100/90 transition hover:bg-violet-50/80 hover:text-violet-700 hover:ring-violet-300"
+            className="inline-flex items-center gap-1 rounded-full bg-white/85 px-2 py-0.5 font-medium text-stone-600 ring-1 ring-stone-200/80/90 transition hover:bg-stone-100/80 hover:text-claude-700 hover:ring-claude-300"
           >
             <svg viewBox="0 0 16 16" fill="currentColor" className="h-3 w-3 shrink-0" aria-hidden="true">
               <path d="M8 0C3.58 0 0 3.58 0 8c0 3.54 2.29 6.53 5.47 7.59.4.07.55-.17.55-.38 0-.19-.01-.82-.01-1.49-2.01.37-2.53-.49-2.69-.94-.09-.23-.48-.94-.82-1.13-.28-.15-.68-.52-.01-.53.63-.01 1.08.58 1.23.82.72 1.21 1.87.87 2.33.66.07-.52.28-.87.51-1.07-1.78-.2-3.64-.89-3.64-3.95 0-.87.31-1.59.82-2.15-.08-.2-.36-1.02.08-2.12 0 0 .67-.21 2.2.82.64-.18 1.32-.27 2-.27s1.36.09 2 .27c1.53-1.04 2.2-.82 2.2-.82.44 1.1.16 1.92.08 2.12.51.56.82 1.27.82 2.15 0 3.07-1.87 3.75-3.65 3.95.29.25.54.73.54 1.48 0 1.07-.01 1.93-.01 2.2 0 .21.15.46.55.38A8.01 8.01 0 0 0 16 8c0-4.42-3.58-8-8-8Z" />

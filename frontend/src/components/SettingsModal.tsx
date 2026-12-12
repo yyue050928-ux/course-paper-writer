@@ -169,21 +169,21 @@ export function SettingsModal({ open, initialSettings, onClose, onSaved }: Props
 
   return (
     <div
-      className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/25 p-4 backdrop-blur-sm"
+      className="fixed inset-0 z-50 flex items-center justify-center bg-stone-900/25 p-4 backdrop-blur-sm"
       onClick={(e) => {
         if (e.target === e.currentTarget) onClose();
       }}
     >
-      <div className="glass-card relative max-h-[90vh] w-full max-w-[550px] overflow-y-auto rounded-3xl p-6 shadow-2xl shadow-violet-900/10">
+      <div className="glass-card relative max-h-[90vh] w-full max-w-[550px] overflow-y-auto rounded-3xl p-6 shadow-2xl shadow-claude-900/10">
         {/* Header */}
         <div className="mb-5 flex items-start justify-between gap-3">
           <div className="flex items-center gap-3">
-            <div className="brand-gradient-bg flex h-10 w-10 shrink-0 items-center justify-center rounded-2xl text-white shadow-sm shadow-violet-300/60">
+            <div className="brand-gradient-bg flex h-10 w-10 shrink-0 items-center justify-center rounded-2xl text-white shadow-sm shadow-claude-300/60">
               <KeyRound className="h-5 w-5" />
             </div>
             <div>
-              <h2 className="text-base font-bold tracking-tight text-slate-900">大模型与 API Key 设置</h2>
-              <p className="mt-0.5 text-xs text-slate-500">
+              <h2 className="text-base font-bold tracking-tight text-stone-900">大模型与 API Key 设置</h2>
+              <p className="mt-0.5 text-xs text-stone-500">
                 支持自定义填写任意 OpenAI 协议接口、第三方中转站或本地模型密钥
               </p>
             </div>
@@ -191,7 +191,7 @@ export function SettingsModal({ open, initialSettings, onClose, onSaved }: Props
           <button
             type="button"
             onClick={onClose}
-            className="rounded-xl p-1.5 text-slate-400 transition hover:bg-violet-50 hover:text-slate-700"
+            className="rounded-xl p-1.5 text-stone-400 transition hover:bg-claude-50 hover:text-stone-700"
             title="关闭"
           >
             <X className="h-4 w-4" />
@@ -200,8 +200,8 @@ export function SettingsModal({ open, initialSettings, onClose, onSaved }: Props
 
         {/* Provider Presets + Explicit Custom Mode */}
         <div className="mb-4">
-          <div className="mb-2 flex items-center gap-1.5 text-[11px] font-semibold text-slate-600">
-            <Sparkles className="h-3.5 w-3.5 text-pink-500" />
+          <div className="mb-2 flex items-center gap-1.5 text-[11px] font-semibold text-stone-600">
+            <Sparkles className="h-3.5 w-3.5 text-claude-500" />
             选择服务商预设或自定义接口
           </div>
           <div className="flex flex-wrap gap-1.5">
@@ -219,8 +219,8 @@ export function SettingsModal({ open, initialSettings, onClose, onSaved }: Props
                   }}
                   className={`rounded-xl px-2.5 py-1.5 text-xs font-medium transition ${
                     selected
-                      ? "bg-gradient-to-r from-blue-50 via-violet-50 to-pink-50 text-violet-700 ring-1 ring-violet-300"
-                      : "border border-violet-100 bg-white/80 text-slate-600 hover:border-violet-200 hover:text-violet-700"
+                      ? "bg-claude-50 text-claude-700 ring-1 ring-claude-300"
+                      : "border border-stone-200/80 bg-white/80 text-stone-600 hover:border-claude-200 hover:text-claude-700"
                   }`}
                 >
                   {preset.label}
@@ -232,8 +232,8 @@ export function SettingsModal({ open, initialSettings, onClose, onSaved }: Props
               onClick={handleSelectCustom}
               className={`inline-flex items-center gap-1 rounded-xl px-2.5 py-1.5 text-xs font-medium transition ${
                 isCustomSelected
-                  ? "bg-gradient-to-r from-blue-50 via-violet-50 to-pink-50 text-violet-700 ring-1 ring-violet-300"
-                  : "border border-dashed border-violet-200 bg-white/80 text-violet-600 hover:border-violet-300 hover:bg-violet-50/50"
+                  ? "bg-claude-50 text-claude-700 ring-1 ring-claude-300"
+                  : "border border-dashed border-claude-200 bg-white/80 text-claude-600 hover:border-claude-300 hover:bg-claude-50/50"
               }`}
             >
               <Wrench className="h-3 w-3" />
@@ -241,7 +241,7 @@ export function SettingsModal({ open, initialSettings, onClose, onSaved }: Props
             </button>
           </div>
           {isCustomSelected && (
-            <div className="mt-2 rounded-xl border border-blue-100 bg-blue-50/50 px-3 py-1.5 text-[11px] text-blue-700">
+            <div className="mt-2 rounded-xl border border-amber-200/70 bg-amber-50/60 px-3 py-1.5 text-[11px] text-amber-900">
               可填写任意 OpenAI 兼容中转站、校内大模型网关或本地 Ollama（如{" "}
               <span className="font-mono">http://localhost:11434/v1</span>，Key 填{" "}
               <span className="font-mono">ollama</span>）。
@@ -253,9 +253,9 @@ export function SettingsModal({ open, initialSettings, onClose, onSaved }: Props
           {/* Primary Custom API Key Input */}
           <div>
             <div className="mb-1 flex items-center justify-between gap-2">
-              <label className="text-xs font-semibold text-slate-800">自定义 API Key</label>
+              <label className="text-xs font-semibold text-stone-800">自定义 API Key</label>
               {apiKeyInput.trim() ? (
-                <span className="rounded-full bg-violet-50 px-2 py-0.5 text-[11px] font-medium text-violet-700 ring-1 ring-violet-200/80">
+                <span className="rounded-full bg-claude-50 px-2 py-0.5 text-[11px] font-medium text-claude-700 ring-1 ring-claude-200/80">
                   待保存新密钥
                 </span>
               ) : hasSavedKey ? (
@@ -269,7 +269,7 @@ export function SettingsModal({ open, initialSettings, onClose, onSaved }: Props
                       setClearLlmKey(true);
                       setApiKeyInput("");
                     }}
-                    className="inline-flex items-center gap-0.5 text-slate-400 transition hover:text-rose-500"
+                    className="inline-flex items-center gap-0.5 text-stone-400 transition hover:text-rose-500"
                     title="清除已保存的 API Key"
                   >
                     <Trash2 className="h-3 w-3" />
@@ -277,11 +277,11 @@ export function SettingsModal({ open, initialSettings, onClose, onSaved }: Props
                   </button>
                 </div>
               ) : initialSettings?.has_server_api_key ? (
-                <span className="rounded-full bg-blue-50 px-2 py-0.5 text-[11px] text-blue-600">
+                <span className="rounded-full bg-stone-100 px-2 py-0.5 text-[11px] text-stone-600">
                   已继承环境默认 Key
                 </span>
               ) : (
-                <span className="text-[11px] text-pink-600">尚未配置，请填写下方 API Key</span>
+                <span className="text-[11px] text-claude-600">尚未配置，请填写下方 API Key</span>
               )}
             </div>
             <div className="relative">
@@ -297,12 +297,12 @@ export function SettingsModal({ open, initialSettings, onClose, onSaved }: Props
                     ? "留空则保留已存密钥；直接粘贴新 API Key 即可覆盖"
                     : "粘贴你的 API Key（如 sk-...，支持任意兼容平台密钥）"
                 }
-                className="w-full rounded-xl border border-violet-300/80 bg-white py-2.5 pr-10 pl-3.5 text-xs font-mono text-slate-800 outline-none transition focus:border-violet-500 focus:ring-2 focus:ring-violet-200/70"
+                className="w-full rounded-xl border border-claude-300/80 bg-white py-2.5 pr-10 pl-3.5 text-xs font-mono text-stone-800 outline-none transition focus:border-claude-500 focus:ring-2 focus:ring-claude-200/70"
               />
               <button
                 type="button"
                 onClick={() => setShowKey((v) => !v)}
-                className="absolute top-1/2 right-2.5 -translate-y-1/2 text-slate-400 hover:text-violet-600"
+                className="absolute top-1/2 right-2.5 -translate-y-1/2 text-stone-400 hover:text-claude-600"
                 title={showKey ? "隐藏密钥" : "显示密钥"}
               >
                 {showKey ? <EyeOff className="h-4 w-4" /> : <Eye className="h-4 w-4" />}
@@ -312,7 +312,7 @@ export function SettingsModal({ open, initialSettings, onClose, onSaved }: Props
 
           {/* Base URL */}
           <div>
-            <label className="mb-1 block text-xs font-medium text-slate-700">API Base URL</label>
+            <label className="mb-1 block text-xs font-medium text-stone-700">API Base URL</label>
             <input
               ref={baseUrlRef}
               required
@@ -324,26 +324,26 @@ export function SettingsModal({ open, initialSettings, onClose, onSaved }: Props
                 setCustomMode(!PRESET_URLS.has(next.trim()));
               }}
               placeholder="https://api.deepseek.com/v1 或自定义中转地址"
-              className="w-full rounded-xl border border-violet-200/80 bg-white/90 px-3.5 py-2 text-xs font-mono text-slate-800 outline-none transition focus:border-violet-400 focus:ring-2 focus:ring-violet-200/60"
+              className="w-full rounded-xl border border-claude-200/80 bg-white/90 px-3.5 py-2 text-xs font-mono text-stone-800 outline-none transition focus:border-claude-400 focus:ring-2 focus:ring-claude-200/60"
             />
           </div>
 
           {/* Model + Temperature */}
           <div className="grid grid-cols-1 gap-3 sm:grid-cols-3">
             <div className="sm:col-span-2">
-              <label className="mb-1 block text-xs font-medium text-slate-700">模型名称（可自由修改）</label>
+              <label className="mb-1 block text-xs font-medium text-stone-700">模型名称（可自由修改）</label>
               <input
                 required
                 value={model}
                 onChange={(e) => setModel(e.target.value)}
                 placeholder="如 deepseek-chat / qwen-plus / gpt-4o / claude-sonnet-4"
-                className="w-full rounded-xl border border-violet-200/80 bg-white/90 px-3.5 py-2 text-xs font-mono text-slate-800 outline-none transition focus:border-violet-400 focus:ring-2 focus:ring-violet-200/60"
+                className="w-full rounded-xl border border-claude-200/80 bg-white/90 px-3.5 py-2 text-xs font-mono text-stone-800 outline-none transition focus:border-claude-400 focus:ring-2 focus:ring-claude-200/60"
               />
             </div>
             <div>
-              <div className="mb-1 flex items-center justify-between text-xs font-medium text-slate-700">
+              <div className="mb-1 flex items-center justify-between text-xs font-medium text-stone-700">
                 <span>严谨度</span>
-                <span className="font-mono text-violet-600">{temperature.toFixed(1)}</span>
+                <span className="font-mono text-claude-600">{temperature.toFixed(1)}</span>
               </div>
               <input
                 type="range"
@@ -352,37 +352,37 @@ export function SettingsModal({ open, initialSettings, onClose, onSaved }: Props
                 step={0.1}
                 value={temperature}
                 onChange={(e) => setTemperature(parseFloat(e.target.value))}
-                className="mt-2 w-full accent-violet-500"
+                className="mt-2 w-full accent-claude-500"
               />
             </div>
           </div>
 
           {/* Collapsible Advanced Settings */}
-          <div className="rounded-2xl border border-violet-100/90 bg-white/60 px-3.5 py-2.5">
+          <div className="rounded-2xl border border-stone-200/85 bg-white/60 px-3.5 py-2.5">
             <button
               type="button"
               onClick={() => setShowAdvanced((v) => !v)}
-              className="flex w-full items-center justify-between text-xs font-medium text-slate-600"
+              className="flex w-full items-center justify-between text-xs font-medium text-stone-600"
             >
               <span>进阶选配：联网检索（Tavily / Bocha）与学术检索邮箱</span>
               {showAdvanced ? (
-                <ChevronDown className="h-4 w-4 text-slate-400" />
+                <ChevronDown className="h-4 w-4 text-stone-400" />
               ) : (
-                <ChevronRight className="h-4 w-4 text-slate-400" />
+                <ChevronRight className="h-4 w-4 text-stone-400" />
               )}
             </button>
 
             {showAdvanced && (
-              <div className="mt-3 space-y-3 border-t border-violet-100 pt-3">
+              <div className="mt-3 space-y-3 border-t border-stone-200/80 pt-3">
                 <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-3">
                   <div>
-                    <label className="mb-1 block text-[11px] font-medium text-slate-600">
+                    <label className="mb-1 block text-[11px] font-medium text-stone-600">
                       联网引擎
                     </label>
                     <select
                       value={webProvider}
                       onChange={(e) => setWebProvider(e.target.value as "" | "tavily" | "bocha")}
-                      className="w-full rounded-xl border border-violet-200/80 bg-white px-2.5 py-2 text-xs text-slate-700 outline-none focus:border-violet-400"
+                      className="w-full rounded-xl border border-claude-200/80 bg-white px-2.5 py-2 text-xs text-stone-700 outline-none focus:border-claude-400"
                     >
                       <option value="">暂不启用</option>
                       <option value="tavily">Tavily</option>
@@ -391,7 +391,7 @@ export function SettingsModal({ open, initialSettings, onClose, onSaved }: Props
                   </div>
                   <div className="sm:col-span-2">
                     <div className="mb-1 flex items-center justify-between">
-                      <label className="text-[11px] font-medium text-slate-600">联网检索 API Key</label>
+                      <label className="text-[11px] font-medium text-stone-600">联网检索 API Key</label>
                       {initialSettings?.has_web_search_key && !clearWebKey && (
                         <button
                           type="button"
@@ -399,7 +399,7 @@ export function SettingsModal({ open, initialSettings, onClose, onSaved }: Props
                             setClearWebKey(true);
                             setWebKeyInput("");
                           }}
-                          className="text-[10px] text-slate-400 hover:text-rose-500"
+                          className="text-[10px] text-stone-400 hover:text-rose-500"
                         >
                           清除已存 Key
                         </button>
@@ -417,13 +417,13 @@ export function SettingsModal({ open, initialSettings, onClose, onSaved }: Props
                           ? `已保存 ${initialSettings.web_search_api_key_masked}`
                           : "可选，用于检索最新技术文档与国家标准"
                       }
-                      className="w-full rounded-xl border border-violet-200/80 bg-white px-3 py-2 text-xs font-mono text-slate-800 outline-none focus:border-violet-400"
+                      className="w-full rounded-xl border border-claude-200/80 bg-white px-3 py-2 text-xs font-mono text-stone-800 outline-none focus:border-claude-400"
                     />
                   </div>
                 </div>
 
                 <div>
-                  <label className="mb-1 block text-[11px] font-medium text-slate-600">
+                  <label className="mb-1 block text-[11px] font-medium text-stone-600">
                     学术文献高速通道邮箱（OpenAlex / CrossRef Polite Pool，选填）
                   </label>
                   <input
@@ -431,7 +431,7 @@ export function SettingsModal({ open, initialSettings, onClose, onSaved }: Props
                     value={contactEmail}
                     onChange={(e) => setContactEmail(e.target.value)}
                     placeholder="student@university.edu.cn"
-                    className="w-full rounded-xl border border-violet-200/80 bg-white px-3 py-2 text-xs text-slate-800 outline-none focus:border-violet-400"
+                    className="w-full rounded-xl border border-claude-200/80 bg-white px-3 py-2 text-xs text-stone-800 outline-none focus:border-claude-400"
                   />
                 </div>
               </div>
@@ -439,8 +439,8 @@ export function SettingsModal({ open, initialSettings, onClose, onSaved }: Props
           </div>
 
           {/* Privacy Notice */}
-          <div className="flex items-start gap-2 rounded-xl bg-violet-50/70 px-3 py-2 text-[11px] leading-relaxed text-violet-700/90">
-            <ShieldCheck className="mt-0.5 h-3.5 w-3.5 shrink-0 text-violet-500" />
+          <div className="flex items-start gap-2 rounded-xl bg-stone-100/75 px-3 py-2 text-[11px] leading-relaxed text-claude-700/90">
+            <ShieldCheck className="mt-0.5 h-3.5 w-3.5 shrink-0 text-claude-500" />
             <span>
               你的 API Key 仅存储在本地数据库（或当前账号独立配置）中，接口不会明文回传，保存后即可连接对应大模型开始写作。
             </span>
@@ -476,12 +476,12 @@ export function SettingsModal({ open, initialSettings, onClose, onSaved }: Props
               type="button"
               disabled={testing || saving}
               onClick={() => void handleTest()}
-              className="inline-flex items-center gap-1.5 rounded-xl border border-violet-200 bg-white/90 px-3.5 py-2 text-xs font-semibold text-violet-700 transition hover:border-violet-300 hover:bg-violet-50 disabled:opacity-50"
+              className="inline-flex items-center gap-1.5 rounded-xl border border-claude-200 bg-white/90 px-3.5 py-2 text-xs font-semibold text-claude-700 transition hover:border-claude-300 hover:bg-claude-50 disabled:opacity-50"
             >
               {testing ? (
                 <Loader2 className="h-3.5 w-3.5 animate-spin" />
               ) : (
-                <PlugZap className="h-3.5 w-3.5 text-pink-500" />
+                <PlugZap className="h-3.5 w-3.5 text-claude-500" />
               )}
               {testing ? "测试中…" : "测试连通性"}
             </button>
@@ -490,14 +490,14 @@ export function SettingsModal({ open, initialSettings, onClose, onSaved }: Props
               <button
                 type="button"
                 onClick={onClose}
-                className="rounded-xl px-3.5 py-2 text-xs font-medium text-slate-500 transition hover:bg-slate-100 hover:text-slate-800"
+                className="rounded-xl px-3.5 py-2 text-xs font-medium text-stone-500 transition hover:bg-stone-100 hover:text-stone-800"
               >
                 取消
               </button>
               <button
                 type="submit"
                 disabled={saving}
-                className="brand-gradient-bg inline-flex items-center gap-1.5 rounded-xl px-5 py-2 text-xs font-semibold text-white shadow-sm shadow-violet-300/50 transition hover:opacity-95 disabled:opacity-50"
+                className="brand-gradient-bg inline-flex items-center gap-1.5 rounded-xl px-5 py-2 text-xs font-semibold text-white shadow-sm shadow-claude-300/50 transition hover:opacity-95 disabled:opacity-50"
               >
                 {saving && <Loader2 className="h-3.5 w-3.5 animate-spin" />}
                 保存配置

@@ -1,26 +1,39 @@
 @import "tailwindcss";
 @import "katex/dist/katex.min.css";
 
-/* === Blue · Violet · Pink · Pearl White Minimalist Luxury Design System === */
+@theme {
+  --color-claude-50: #fdf6f3;
+  --color-claude-100: #faece5;
+  --color-claude-200: #f3d5c7;
+  --color-claude-300: #e8b29a;
+  --color-claude-400: #e08b6b;
+  --color-claude-500: #d97757;
+  --color-claude-600: #c6613f;
+  --color-claude-700: #a44b2d;
+  --color-claude-800: #843c24;
+  --color-claude-900: #6b311e;
+}
+
+/* === Claude Code Warm Parchment · Terracotta · Charcoal Design System === */
 :root {
-  --bg-pearl: #faf9ff;
-  --surface-glass: rgba(255, 255, 255, 0.82);
-  --surface-elevated: rgba(255, 255, 255, 0.94);
-  --border-hairline: rgba(138, 130, 212, 0.16);
-  --border-focus: rgba(139, 124, 246, 0.45);
-  --ink-primary: #1e2139;
-  --ink-secondary: #5a6082;
-  --ink-muted: #8c92b0;
-  --accent-blue: #5b8def;
-  --accent-violet: #8b7cf6;
-  --accent-pink: #ec8ab8;
-  --accent-rose: #e35d86;
-  --brand-gradient: linear-gradient(135deg, #5b8def 0%, #8b7cf6 52%, #ec8ab8 100%);
+  --bg-pearl: #faf9f5;
+  --surface-glass: rgba(244, 241, 234, 0.88);
+  --surface-elevated: rgba(255, 255, 255, 0.96);
+  --border-hairline: rgba(28, 25, 23, 0.09);
+  --border-focus: rgba(217, 119, 87, 0.48);
+  --ink-primary: #141413;
+  --ink-secondary: #5e5d59;
+  --ink-muted: #8c8a84;
+  --accent-blue: #6b8e78;
+  --accent-violet: #d97757;
+  --accent-pink: #c6613f;
+  --accent-rose: #c44536;
+  --brand-gradient: linear-gradient(135deg, #d97757 0%, #c96442 60%, #b85636 100%);
   --aurora-bg:
-    radial-gradient(65% 55% at 8% 6%, rgba(91, 141, 239, 0.13) 0%, transparent 62%),
-    radial-gradient(55% 50% at 92% 10%, rgba(236, 138, 184, 0.14) 0%, transparent 60%),
-    radial-gradient(60% 50% at 52% 96%, rgba(139, 124, 246, 0.11) 0%, transparent 65%),
-    #faf9ff;
+    radial-gradient(60% 50% at 10% 4%, rgba(217, 119, 87, 0.07) 0%, transparent 62%),
+    radial-gradient(50% 45% at 92% 8%, rgba(196, 154, 108, 0.08) 0%, transparent 60%),
+    radial-gradient(55% 45% at 50% 98%, rgba(217, 119, 87, 0.05) 0%, transparent 65%),
+    #faf9f5;
 }
 
 html,
@@ -42,7 +55,7 @@ body,
   backdrop-filter: blur(20px);
   -webkit-backdrop-filter: blur(20px);
   border: 1px solid var(--border-hairline);
-  box-shadow: 0 10px 34px -16px rgba(91, 108, 210, 0.14);
+  box-shadow: 0 10px 30px -18px rgba(28, 25, 23, 0.12);
 }
 
 .glass-card {
@@ -50,7 +63,7 @@ body,
   backdrop-filter: blur(14px);
   -webkit-backdrop-filter: blur(14px);
   border: 1px solid var(--border-hairline);
-  box-shadow: 0 8px 26px -14px rgba(105, 96, 200, 0.14);
+  box-shadow: 0 8px 24px -14px rgba(28, 25, 23, 0.12);
 }
 
 .brand-gradient-bg {
@@ -73,11 +86,11 @@ body,
   background: transparent;
 }
 ::-webkit-scrollbar-thumb {
-  background: rgba(139, 124, 246, 0.22);
+  background: rgba(120, 113, 108, 0.24);
   border-radius: 9999px;
 }
 ::-webkit-scrollbar-thumb:hover {
-  background: rgba(139, 124, 246, 0.38);
+  background: rgba(217, 119, 87, 0.45);
 }
 
 /* Editorial Academic Markdown Prose */
@@ -91,19 +104,19 @@ body,
   font-weight: 700;
   margin: 1.15rem 0 0.6rem;
   letter-spacing: -0.015em;
-  color: #181a30;
+  color: #141413;
 }
 .prose-editorial h2 {
   font-size: 1.12rem;
   font-weight: 650;
   margin: 1.1rem 0 0.5rem;
-  color: #5b4fd8;
+  color: #a44b2d;
 }
 .prose-editorial h3 {
   font-size: 1rem;
   font-weight: 650;
   margin: 0.9rem 0 0.4rem;
-  color: #3865c7;
+  color: #7c4d2b;
 }
 .prose-editorial p {
   margin: 0.55rem 0;
@@ -123,13 +136,13 @@ body,
   margin: 0.24rem 0;
 }
 .prose-editorial li::marker {
-  color: #8b7cf6;
+  color: #d97757;
 }
 .prose-editorial blockquote {
   margin: 0.75rem 0;
   padding: 0.55rem 0.95rem;
-  border-left: 3px solid #b997ff;
-  background: rgba(139, 124, 246, 0.06);
+  border-left: 3px solid #d97757;
+  background: rgba(217, 119, 87, 0.07);
   border-radius: 0 0.6rem 0.6rem 0;
   color: var(--ink-secondary);
 }
@@ -138,27 +151,27 @@ body,
   font-size: 0.84em;
   padding: 0.14rem 0.42rem;
   border-radius: 0.4rem;
-  background: rgba(236, 138, 184, 0.13);
-  color: #a6376b;
+  background: rgba(217, 119, 87, 0.11);
+  color: #a44b2d;
 }
 .prose-editorial table {
   width: 100%;
   border-collapse: collapse;
   margin: 0.85rem 0;
   font-size: 0.87rem;
-  border-top: 2px solid #2b2f52;
-  border-bottom: 2px solid #2b2f52;
+  border-top: 2px solid #2c2a27;
+  border-bottom: 2px solid #2c2a27;
 }
 .prose-editorial th {
   text-align: left;
   font-weight: 600;
   padding: 0.5rem 0.7rem;
-  border-bottom: 1px solid rgba(43, 47, 82, 0.35);
-  background: rgba(139, 124, 246, 0.05);
+  border-bottom: 1px solid rgba(44, 42, 39, 0.32);
+  background: rgba(217, 119, 87, 0.05);
 }
 .prose-editorial td {
   padding: 0.46rem 0.7rem;
-  border-bottom: 1px solid rgba(139, 124, 246, 0.12);
+  border-bottom: 1px solid rgba(28, 25, 23, 0.1);
 }
 .prose-editorial hr {
   border: none;

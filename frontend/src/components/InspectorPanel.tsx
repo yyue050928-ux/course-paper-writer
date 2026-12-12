@@ -28,18 +28,18 @@ import {
 } from "../types";
 
 const REF_BADGE_MAP: Record<VerificationStatus, { label: string; cls: string }> = {
-  verified: { label: "已核验", cls: "bg-teal-50 text-teal-700 ring-teal-200/80" },
+  verified: { label: "已核验", cls: "bg-emerald-50 text-emerald-700 ring-emerald-200/80" },
   check_suggested: { label: "需核对", cls: "bg-amber-50 text-amber-700 ring-amber-200/80" },
   needs_fix: { label: "必修正", cls: "bg-rose-50 text-rose-700 ring-rose-200/80" },
-  unverifiable: { label: "待人工", cls: "bg-slate-100 text-slate-600 ring-slate-200/80" },
-  unverified: { label: "未核验", cls: "bg-slate-100 text-slate-500 ring-slate-200/80" },
+  unverifiable: { label: "待人工", cls: "bg-stone-100 text-stone-600 ring-stone-200/80" },
+  unverified: { label: "未核验", cls: "bg-stone-100 text-stone-500 ring-stone-200/80" },
 };
 
 const GATE_STYLE_MAP: Record<AuditGateStatus, { label: string; cls: string }> = {
-  passed: { label: "通过", cls: "bg-teal-50 text-teal-700" },
+  passed: { label: "通过", cls: "bg-emerald-50 text-emerald-700" },
   warning: { label: "留意", cls: "bg-amber-50 text-amber-700" },
   failed: { label: "阻塞", cls: "bg-rose-50 text-rose-700" },
-  pending: { label: "待检", cls: "bg-slate-100 text-slate-500" },
+  pending: { label: "待检", cls: "bg-stone-100 text-stone-500" },
 };
 
 interface Props {
@@ -48,6 +48,9 @@ interface Props {
   onQuickPrompt: (prompt: string) => void;
   onCitationStyleChange?: (style: CitationStyleType) => void;
   onClose?: () => void;
+  /** Frameless desktop window: leave room for the window buttons in the top-right corner. */
+  reserveTitleBar?: boolean;
+  onToggleMaximize?: () => void;
 }
 
 type TabKey = "outline" | "refs" | "placeholders" | "artifacts";
@@ -58,6 +61,8 @@ export function InspectorPanel({
   onQuickPrompt,
   onCitationStyleChange,
   onClose,
+  reserveTitleBar = false,
+  onToggleMaximize,
 }: Props) {
   const [tab, setTab] = useState<TabKey>("outline");
   const [copiedIdx, setCopiedIdx] = useState<number | null>(null);
@@ -97,12 +102,17 @@ export function InspectorPanel({
   return (
     <aside className="glass-panel flex h-full w-[316px] shrink-0 flex-col border-y-0 border-r-0">
       {/* Header & Tabs */}
-      <div className="border-b border-violet-100/80 px-4 pt-4 pb-3">
+      <div
+        className={`pywebview-drag-region border-b border-stone-200/80 px-4 pb-3 ${reserveTitleBar ? "pt-10" : "pt-4"}`}
+        onDoubleClick={(e) => {
+          if (reserveTitleBar && e.target === e.currentTarget) onToggleMaximize?.();
+        }}
+      >
         <div className="mb-3 flex items-center justify-between gap-2">
-          <span className="text-xs font-semibold tracking-wide text-slate-800">一致性账本与产物</span>
+          <span className="text-xs font-semibold tracking-wide text-stone-800">写作进度与生成文件</span>
           <div className="flex items-center gap-1.5">
             {state?.project_meta.discipline && (
-              <span className="rounded-full bg-blue-50 px-2 py-0.5 text-[10px] font-medium text-blue-600">
+              <span className="rounded-full bg-stone-100 px-2 py-0.5 text-[10px] font-medium text-stone-600">
                 {DISCIPLINE_LABELS[state.project_meta.discipline]}
               </span>
             )}
@@ -110,15 +120,15 @@ export function InspectorPanel({
               <button
                 type="button"
                 onClick={() => setShowCitationMenu((v) => !v)}
-                className="inline-flex items-center gap-0.5 rounded-full bg-violet-50 px-2 py-0.5 text-[10px] font-medium text-violet-700 ring-1 ring-violet-200/70 transition hover:bg-violet-100/80"
+                className="inline-flex items-center gap-0.5 rounded-full bg-claude-50 px-2 py-0.5 text-[10px] font-medium text-claude-700 ring-1 ring-claude-200/70 transition hover:bg-claude-100/80"
                 title="切换参考文献引用格式"
               >
                 <span>{CITATION_STYLE_LABELS[currentCitationStyle]}</span>
                 <ChevronDown className="h-2.5 w-2.5 opacity-70" />
               </button>
               {showCitationMenu && (
-                <div className="glass-card absolute right-0 top-7 z-40 w-56 rounded-2xl border border-violet-200/90 p-1.5 shadow-xl">
-                  <div className="px-2.5 py-1 text-[10px] font-medium text-slate-400">
+                <div className="glass-card absolute right-0 top-7 z-40 w-56 rounded-2xl border border-claude-200/90 p-1.5 shadow-xl">
+                  <div className="px-2.5 py-1 text-[10px] font-medium text-stone-400">
                     选择参考文献引用格式
                   </div>
                   {CITATION_STYLE_OPTIONS.map((opt) => {
@@ -135,15 +145,15 @@ export function InspectorPanel({
                         }}
                         className={`flex w-full items-center justify-between rounded-xl px-2.5 py-1.5 text-left text-xs transition ${
                           active
-                            ? "bg-violet-50 font-semibold text-violet-700"
-                            : "text-slate-700 hover:bg-slate-50"
+                            ? "bg-claude-50 font-semibold text-claude-700"
+                            : "text-stone-700 hover:bg-stone-50"
                         }`}
                       >
                         <div>
                           <div>{opt.label}</div>
-                          <div className="text-[10px] font-normal text-slate-400">{opt.hint}</div>
+                          <div className="text-[10px] font-normal text-stone-400">{opt.hint}</div>
                         </div>
-                        {active && <Check className="h-3.5 w-3.5 shrink-0 text-violet-600" />}
+                        {active && <Check className="h-3.5 w-3.5 shrink-0 text-claude-600" />}
                       </button>
                     );
                   })}
@@ -154,7 +164,7 @@ export function InspectorPanel({
               <button
                 type="button"
                 onClick={onClose}
-                className="rounded-lg p-1 text-slate-400 transition hover:bg-violet-50 hover:text-slate-700 xl:hidden"
+                className="rounded-lg p-1 text-stone-400 transition hover:bg-claude-50 hover:text-stone-700 xl:hidden"
                 title="关闭右侧面板"
               >
                 <X className="h-3.5 w-3.5" />
@@ -163,13 +173,13 @@ export function InspectorPanel({
           </div>
         </div>
 
-        <div className="grid grid-cols-4 gap-1 rounded-xl bg-violet-50/70 p-1 text-[11px] font-medium">
+        <div className="grid grid-cols-4 gap-1 rounded-xl bg-stone-100/75 p-1 text-[11px] font-medium">
           {(
             [
               { key: "outline", label: "大纲", icon: ListTree, count: outlines.length },
               { key: "refs", label: "引文", icon: BookOpen, count: refs.length },
               { key: "placeholders", label: "待补", icon: AlertCircle, count: openPlaceholders },
-              { key: "artifacts", label: "产物", icon: FileOutput, count: artifacts.length },
+              { key: "artifacts", label: "文件", icon: FileOutput, count: artifacts.length },
             ] as const
           ).map((t) => {
             const Icon = t.icon;
@@ -181,8 +191,8 @@ export function InspectorPanel({
                 onClick={() => setTab(t.key)}
                 className={`flex flex-col items-center gap-0.5 rounded-lg py-1.5 transition ${
                   active
-                    ? "bg-white text-violet-700 shadow-sm"
-                    : "text-slate-500 hover:text-slate-800"
+                    ? "bg-white text-claude-700 shadow-sm"
+                    : "text-stone-500 hover:text-stone-800"
                 }`}
               >
                 <div className="flex items-center gap-1">
@@ -193,8 +203,8 @@ export function InspectorPanel({
                   <span
                     className={`text-[9px] ${
                       t.key === "placeholders" && openPlaceholders > 0
-                        ? "font-semibold text-pink-500"
-                        : "text-slate-400"
+                        ? "font-semibold text-claude-500"
+                        : "text-stone-400"
                     }`}
                   >
                     {t.count}
@@ -211,7 +221,7 @@ export function InspectorPanel({
         {tab === "outline" && (
           <div className="space-y-4">
             {outlines.length === 0 ? (
-              <div className="rounded-2xl border border-dashed border-violet-200/80 bg-white/60 p-4 text-center text-xs text-slate-400">
+              <div className="rounded-2xl border border-dashed border-claude-200/80 bg-white/60 p-4 text-center text-xs text-stone-400">
                 大纲确认后将自动同步各章节字数与写作进度。
               </div>
             ) : (
@@ -221,26 +231,26 @@ export function InspectorPanel({
                   return (
                     <div
                       key={sec.section_id}
-                      className="rounded-xl border border-violet-100/90 bg-white/85 p-3 shadow-2xs"
+                      className="rounded-xl border border-stone-200/85 bg-white/85 p-3 shadow-2xs"
                     >
                       <div className="flex items-start justify-between gap-2">
-                        <div className="text-xs font-semibold text-slate-800">
-                          <span className="mr-1.5 font-mono text-violet-500">{sec.section_id}</span>
+                        <div className="text-xs font-semibold text-stone-800">
+                          <span className="mr-1.5 font-mono text-claude-500">{sec.section_id}</span>
                           {sec.title}
                         </div>
                         {done ? (
                           <CheckCircle2 className="h-3.5 w-3.5 shrink-0 text-teal-500" />
                         ) : (
-                          <span className="shrink-0 rounded-full bg-pink-50 px-2 py-0.5 text-[10px] text-pink-600">
+                          <span className="shrink-0 rounded-full bg-claude-50 px-2 py-0.5 text-[10px] text-claude-600">
                             {sec.status === "in_progress" ? "撰写中" : "待写"}
                           </span>
                         )}
                       </div>
                       {sec.target_words && (
-                        <div className="mt-1 text-[10px] text-slate-400">预计约 {sec.target_words} 字</div>
+                        <div className="mt-1 text-[10px] text-stone-400">预计约 {sec.target_words} 字</div>
                       )}
                       {sec.summary && (
-                        <p className="mt-1.5 text-[11px] leading-relaxed text-slate-500">{sec.summary}</p>
+                        <p className="mt-1.5 text-[11px] leading-relaxed text-stone-500">{sec.summary}</p>
                       )}
                     </div>
                   );
@@ -250,9 +260,9 @@ export function InspectorPanel({
 
             {auditGates.length > 0 && (
               <div>
-                <div className="mb-2 flex items-center justify-between text-[11px] font-semibold text-slate-500">
+                <div className="mb-2 flex items-center justify-between text-[11px] font-semibold text-stone-500">
                   <span>交稿前四轮门禁</span>
-                  <span className="font-mono text-[10px] text-violet-600">
+                  <span className="font-mono text-[10px] text-claude-600">
                     {auditGates.filter((g) => g.status === "passed").length}/{auditGates.length}
                   </span>
                 </div>
@@ -262,16 +272,16 @@ export function InspectorPanel({
                     return (
                       <div
                         key={gate.gate_id}
-                        className="rounded-xl bg-white/85 px-2.5 py-2 text-[11px] ring-1 ring-violet-100"
+                        className="rounded-xl bg-white/85 px-2.5 py-2 text-[11px] ring-1 ring-stone-200/80"
                       >
                         <div className="flex items-center justify-between gap-2">
-                          <span className="font-medium text-slate-700">{gate.label || gate.gate_id}</span>
+                          <span className="font-medium text-stone-700">{gate.label || gate.gate_id}</span>
                           <span className={`shrink-0 rounded-full px-2 py-0.5 text-[10px] font-medium ${st.cls}`}>
                             {st.label}
                           </span>
                         </div>
                         {gate.notes && (
-                          <p className="mt-1 text-[10px] leading-relaxed text-slate-500">{gate.notes}</p>
+                          <p className="mt-1 text-[10px] leading-relaxed text-stone-500">{gate.notes}</p>
                         )}
                       </div>
                     );
@@ -282,9 +292,9 @@ export function InspectorPanel({
 
             {rubrics.length > 0 && (
               <div>
-                <div className="mb-2 flex items-center justify-between text-[11px] font-semibold text-slate-500">
+                <div className="mb-2 flex items-center justify-between text-[11px] font-semibold text-stone-500">
                   <span>课程采分点对齐</span>
-                  <span className="font-mono text-[10px] text-blue-600">
+                  <span className="font-mono text-[10px] text-claude-600">
                     {rubrics.filter((r) => r.covered).length}/{rubrics.length}
                   </span>
                 </div>
@@ -292,12 +302,12 @@ export function InspectorPanel({
                   {rubrics.map((item, i) => (
                     <div
                       key={`${item.criterion}_${i}`}
-                      className="flex items-center justify-between gap-2 rounded-lg bg-white/80 px-2.5 py-1.5 text-[11px] ring-1 ring-violet-100"
+                      className="flex items-center justify-between gap-2 rounded-lg bg-white/80 px-2.5 py-1.5 text-[11px] ring-1 ring-stone-200/80"
                     >
-                      <span className="truncate text-slate-700">{item.criterion}</span>
+                      <span className="truncate text-stone-700">{item.criterion}</span>
                       <span
                         className={`shrink-0 text-[10px] font-medium ${
-                          item.covered ? "text-teal-600" : "text-pink-500"
+                          item.covered ? "text-emerald-700" : "text-claude-500"
                         }`}
                       >
                         {item.covered ? "已覆盖" : item.weight || "待补"}
@@ -310,16 +320,16 @@ export function InspectorPanel({
 
             {(state?.terminology_ledger?.length || 0) > 0 && (
               <div>
-                <div className="mb-2 text-[11px] font-semibold text-slate-500">术语锁定账本</div>
+                <div className="mb-2 text-[11px] font-semibold text-stone-500">术语锁定账本</div>
                 <div className="space-y-1">
                   {state!.terminology_ledger!.map((t) => (
                     <div
                       key={t.canonical}
-                      className="rounded-lg bg-white/80 px-2.5 py-1.5 text-[11px] ring-1 ring-violet-100"
+                      className="rounded-lg bg-white/80 px-2.5 py-1.5 text-[11px] ring-1 ring-stone-200/80"
                     >
-                      <div className="font-semibold text-violet-700">{t.canonical}</div>
+                      <div className="font-semibold text-claude-700">{t.canonical}</div>
                       {t.first_use_definition && (
-                        <div className="truncate text-[10px] text-slate-500">{t.first_use_definition}</div>
+                        <div className="truncate text-[10px] text-stone-500">{t.first_use_definition}</div>
                       )}
                     </div>
                   ))}
@@ -329,16 +339,16 @@ export function InspectorPanel({
 
             {(state?.symbol_table?.length || 0) > 0 && (
               <div>
-                <div className="mb-2 text-[11px] font-semibold text-slate-500">统一符号表</div>
+                <div className="mb-2 text-[11px] font-semibold text-stone-500">统一符号表</div>
                 <div className="space-y-1">
                   {state!.symbol_table.map((sym) => (
                     <div
                       key={sym.symbol}
-                      className="flex items-center justify-between rounded-lg bg-white/80 px-2.5 py-1.5 text-[11px] ring-1 ring-violet-100"
+                      className="flex items-center justify-between rounded-lg bg-white/80 px-2.5 py-1.5 text-[11px] ring-1 ring-stone-200/80"
                     >
-                      <span className="font-mono font-semibold text-violet-700">{sym.symbol}</span>
-                      <span className="truncate px-2 text-slate-600">{sym.meaning}</span>
-                      <span className="text-[10px] text-slate-400">{sym.unit || "-"}</span>
+                      <span className="font-mono font-semibold text-claude-700">{sym.symbol}</span>
+                      <span className="truncate px-2 text-stone-600">{sym.meaning}</span>
+                      <span className="text-[10px] text-stone-400">{sym.unit || "-"}</span>
                     </div>
                   ))}
                 </div>
@@ -350,18 +360,18 @@ export function InspectorPanel({
         {tab === "refs" && (
           <div className="space-y-2.5">
             {refs.length === 0 ? (
-              <div className="rounded-2xl border border-dashed border-violet-200/80 bg-white/60 p-4 text-center text-xs text-slate-400">
+              <div className="rounded-2xl border border-dashed border-claude-200/80 bg-white/60 p-4 text-center text-xs text-stone-400">
                 仅收录经学术检索核验或你上传的真实文献，杜绝虚假引用。
               </div>
             ) : (
               refs.map((r) => (
                 <div
                   key={r.ref_index}
-                  className="rounded-xl border border-violet-100/90 bg-white/85 p-3 text-xs shadow-2xs"
+                  className="rounded-xl border border-stone-200/85 bg-white/85 p-3 text-xs shadow-2xs"
                 >
                   <div className="mb-1 flex items-center justify-between gap-2">
                     <div className="flex items-center gap-1.5">
-                      <span className="font-mono text-[11px] font-semibold text-blue-600">[{r.ref_index}]</span>
+                      <span className="font-mono text-[11px] font-semibold text-claude-600">[{r.ref_index}]</span>
                       {r.verification_status && (
                         <span
                           className={`rounded-full px-1.5 py-0.5 text-[9px] font-medium ring-1 ${
@@ -375,7 +385,7 @@ export function InspectorPanel({
                     <button
                       type="button"
                       onClick={() => copyRef(r.formatted_citation, r.ref_index)}
-                      className="inline-flex items-center gap-1 rounded-md px-1.5 py-0.5 text-[10px] text-slate-400 transition hover:bg-violet-50 hover:text-violet-600"
+                      className="inline-flex items-center gap-1 rounded-md px-1.5 py-0.5 text-[10px] text-stone-400 transition hover:bg-claude-50 hover:text-claude-600"
                     >
                       {copiedIdx === r.ref_index ? (
                         <>
@@ -388,7 +398,7 @@ export function InspectorPanel({
                       )}
                     </button>
                   </div>
-                  <p className="text-[11px] leading-relaxed text-slate-700">{r.formatted_citation}</p>
+                  <p className="text-[11px] leading-relaxed text-stone-700">{r.formatted_citation}</p>
                   {r.verification_note && (
                     <p className="mt-1 rounded-lg bg-amber-50/70 px-2 py-1 text-[10px] leading-relaxed text-amber-700">
                       {r.verification_note}
@@ -412,13 +422,13 @@ export function InspectorPanel({
                   key={p.placeholder_id}
                   className={`rounded-xl border p-3 text-xs ${
                     p.resolved
-                      ? "border-teal-200/70 bg-teal-50/40 text-slate-500"
-                      : "border-pink-200/80 bg-pink-50/50 text-slate-800"
+                      ? "border-teal-200/70 bg-teal-50/40 text-stone-500"
+                      : "border-claude-200/80 bg-claude-50/50 text-stone-800"
                   }`}
                 >
                   <div className="flex items-center justify-between">
-                    <span className="font-mono text-[11px] font-semibold text-pink-600">{p.placeholder_id}</span>
-                    <span className="text-[10px] text-slate-400">{p.section_id || "正文"}</span>
+                    <span className="font-mono text-[11px] font-semibold text-claude-600">{p.placeholder_id}</span>
+                    <span className="text-[10px] text-stone-400">{p.section_id || "正文"}</span>
                   </div>
                   <p className="mt-1 text-[11px] leading-relaxed">{p.description}</p>
                 </div>
@@ -430,7 +440,7 @@ export function InspectorPanel({
         {tab === "artifacts" && (
           <div className="space-y-3">
             {artifacts.length === 0 ? (
-              <div className="rounded-2xl border border-dashed border-violet-200/80 bg-white/60 p-4 text-center text-xs text-slate-400">
+              <div className="rounded-2xl border border-dashed border-claude-200/80 bg-white/60 p-4 text-center text-xs text-stone-400">
                 生成的 Matplotlib 实验图表与导出的 Word / LaTeX 文档会显示在这里。
               </div>
             ) : (
@@ -439,7 +449,7 @@ export function InspectorPanel({
                 return (
                   <div
                     key={`${art.kind}_${art.name}`}
-                    className="overflow-hidden rounded-xl border border-violet-100 bg-white/90 shadow-2xs"
+                    className="overflow-hidden rounded-xl border border-stone-200/80 bg-white/90 shadow-2xs"
                   >
                     {art.is_image && (
                       <a href={href} target="_blank" rel="noreferrer" className="block bg-white p-2">
@@ -450,17 +460,17 @@ export function InspectorPanel({
                         />
                       </a>
                     )}
-                    <div className="flex items-center justify-between border-t border-violet-50 px-3 py-2">
+                    <div className="flex items-center justify-between border-t border-claude-50 px-3 py-2">
                       <div className="min-w-0">
-                        <div className="truncate text-xs font-medium text-slate-800">{art.name}</div>
-                        <div className="text-[10px] text-slate-400">
+                        <div className="truncate text-xs font-medium text-stone-800">{art.name}</div>
+                        <div className="text-[10px] text-stone-400">
                           {art.kind === "exports" ? "定稿导出" : "沙箱图表"}
                         </div>
                       </div>
                       <a
                         href={href}
                         download={art.name}
-                        className="inline-flex items-center gap-1 rounded-lg bg-violet-50 px-2.5 py-1 text-[11px] font-medium text-violet-700 transition hover:bg-violet-100"
+                        className="inline-flex items-center gap-1 rounded-lg bg-claude-50 px-2.5 py-1 text-[11px] font-medium text-claude-700 transition hover:bg-claude-100"
                       >
                         <Download className="h-3 w-3" />
                         下载
@@ -475,7 +485,7 @@ export function InspectorPanel({
       </div>
 
       {/* Quick Workflow & Export Footer */}
-      <div className="grid grid-cols-3 gap-1.5 border-t border-violet-100/80 p-3">
+      <div className="grid grid-cols-3 gap-1.5 border-t border-stone-200/80 p-3">
         <button
           type="button"
           onClick={() =>
@@ -483,7 +493,7 @@ export function InspectorPanel({
               "请加载 rubric_peer_review 对当前文档执行四轮交稿门禁与 12 轴法医一致性终审，并更新审计门禁状态。"
             )
           }
-          className="flex items-center justify-center gap-1 rounded-xl border border-pink-200/80 bg-white/90 py-2 text-[11px] font-medium text-pink-600 transition hover:border-pink-300 hover:bg-pink-50/60"
+          className="flex items-center justify-center gap-1 rounded-xl border border-claude-200/80 bg-white/90 py-2 text-[11px] font-medium text-claude-600 transition hover:border-claude-300 hover:bg-claude-50/60"
         >
           <ShieldCheck className="h-3.5 w-3.5" />
           终审
@@ -491,7 +501,7 @@ export function InspectorPanel({
         <button
           type="button"
           onClick={() => onQuickPrompt("请把当前已完成的报告内容整理并导出为规范排版的 Word (.docx) 文档。")}
-          className="flex items-center justify-center gap-1 rounded-xl border border-violet-200/90 bg-white/90 py-2 text-[11px] font-medium text-violet-700 transition hover:border-violet-300 hover:bg-violet-50/70"
+          className="flex items-center justify-center gap-1 rounded-xl border border-claude-200/90 bg-white/90 py-2 text-[11px] font-medium text-claude-700 transition hover:border-claude-300 hover:bg-stone-100/75"
         >
           <FileOutput className="h-3.5 w-3.5" />
           Word
@@ -503,7 +513,7 @@ export function InspectorPanel({
               "请加载 polish_and_defense 并调用 export_defense_pptx，根据当前报告生成一份 8–10 页可编辑的 16:9 蓝紫粉白学术答辩 PPT（含演讲者备注与高质量版式节奏），并附 6 道高频追问 Q&A。"
             )
           }
-          className="flex items-center justify-center gap-1 rounded-xl border border-blue-200/90 bg-white/90 py-2 text-[11px] font-medium text-blue-600 transition hover:border-blue-300 hover:bg-blue-50/70"
+          className="flex items-center justify-center gap-1 rounded-xl border border-stone-200/90 bg-white/90 py-2 text-[11px] font-medium text-stone-700 transition hover:border-claude-300 hover:bg-claude-50/60 hover:text-claude-700"
         >
           <Presentation className="h-3.5 w-3.5" />
           答辩PPT

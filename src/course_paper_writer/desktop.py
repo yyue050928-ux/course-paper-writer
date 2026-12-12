@@ -80,6 +80,114 @@ def _ensure_std_streams(log_path: Path) -> None:
         sys.stderr = open(log_path, "a", encoding="utf-8")  # noqa: SIM115
 
 
+class WindowControlApi:
+    """JS bridge for the custom (frameless) title bar: minimize / maximize / close / edge resize."""
+
+    def __init__(self, frameless: bool) -> None:
+        self._frameless = frameless
+        self._window = None
+        self._restore_rect: tuple[int, int, int, int] | None = None
+
+    def bind(self, window) -> None:  # noqa: ANN001
+        self._window = window
+
+    # ---- helpers -------------------------------------------------------
+    def _hwnd(self) -> int | None:
+        try:
+            return int(self._window.native.Handle.ToInt64())  # type: ignore[union-attr]
+        except Exception:
+            return None
+
+    def _scale(self, hwnd: int) -> float:
+        try:
+            import ctypes
+
+            dpi = ctypes.windll.user32.GetDpiForWindow(hwnd)
+            return dpi / 96.0 if dpi else 1.0
+        except Exception:
+            return 1.0
+
+    @staticmethod
+    def _set_pos(hwnd: int, x: int, y: int, w: int, h: int) -> None:
+        import ctypes
+
+        SWP_NOZORDER, SWP_NOACTIVATE = 0x0004, 0x0010
+        ctypes.windll.user32.SetWindowPos(hwnd, None, x, y, w, h, SWP_NOZORDER | SWP_NOACTIVATE)
+
+    # ---- exposed to JS -------------------------------------------------
+    def window_info(self) -> dict:
+        return {"frameless": self._frameless, "maximized": self._restore_rect is not None}
+
+    def minimize(self) -> None:
+        if self._window is not None:
+            self._window.minimize()
+
+    def toggle_maximize(self) -> bool:
+        """Maximize to the monitor work area (keeps taskbar visible) or restore previous bounds."""
+        hwnd = self._hwnd()
+        if hwnd is None or sys.platform != "win32":
+            return False
+        import ctypes
+        from ctypes import wintypes
+
+        if self._restore_rect is not None:
+            self._set_pos(hwnd, *self._restore_rect)
+            self._restore_rect = None
+            return False
+
+        rect = wintypes.RECT()
+        ctypes.windll.user32.GetWindowRect(hwnd, ctypes.byref(rect))
+
+        class MONITORINFO(ctypes.Structure):
+            _fields_ = [
+                ("cbSize", wintypes.DWORD),
+                ("rcMonitor", wintypes.RECT),
+                ("rcWork", wintypes.RECT),
+                ("dwFlags", wintypes.DWORD),
+            ]
+
+        info = MONITORINFO()
+        info.cbSize = ctypes.sizeof(MONITORINFO)
+        monitor = ctypes.windll.user32.MonitorFromWindow(hwnd, 2)  # MONITOR_DEFAULTTONEAREST
+        if not ctypes.windll.user32.GetMonitorInfoW(monitor, ctypes.byref(info)):
+            return False
+        self._restore_rect = (rect.left, rect.top, rect.right - rect.left, rect.bottom - rect.top)
+        work = info.rcWork
+        self._set_pos(hwnd, work.left, work.top, work.right - work.left, work.bottom - work.top)
+        return True
+
+    def get_bounds(self) -> dict | None:
+        """Current window rect in logical px (used as the anchor for edge resizing)."""
+        hwnd = self._hwnd()
+        if hwnd is None or sys.platform != "win32":
+            return None
+        import ctypes
+        from ctypes import wintypes
+
+        rect = wintypes.RECT()
+        ctypes.windll.user32.GetWindowRect(hwnd, ctypes.byref(rect))
+        s = self._scale(hwnd)
+        return {
+            "x": rect.left / s,
+            "y": rect.top / s,
+            "width": (rect.right - rect.left) / s,
+            "height": (rect.bottom - rect.top) / s,
+        }
+
+    def set_bounds(self, x: float, y: float, width: float, height: float) -> None:
+        """Move + resize in one call (logical px from JS) for custom edge resizing."""
+        hwnd = self._hwnd()
+        if hwnd is None or sys.platform != "win32":
+            return
+        self._restore_rect = None
+        s = self._scale(hwnd)
+        self._set_pos(hwnd, round(x * s), round(y * s), round(width * s), round(height * s))
+
+    def close(self) -> None:
+        if self._window is not None:
+            self._window.destroy()
+
+
 def build_desktop_settings(*, port: int, data_dir: Path | None = None):
     """Build Settings configured for local single-user native desktop usage."""
     from course_paper_writer.config import Settings, default_desktop_data_dir, is_frozen_bundle
@@ -154,23 +262,34 @@ def launch_desktop(
 
     webview.settings["ALLOW_DOWNLOADS"] = True
     webview.settings["OPEN_EXTERNAL_LINKS_IN_BROWSER"] = True
+    # Only blank areas explicitly tagged with this class start a window drag (not buttons inside).
+    webview.settings["DRAG_REGION_DIRECT_TARGET_ONLY"] = True
+
+    # Windows: hide the native title bar and render minimize/maximize/close inside the page.
+    frameless = sys.platform == "win32"
+    control_api = WindowControlApi(frameless=frameless)
 
     storage_dir = cfg.data_dir / "webview_storage"
     storage_dir.mkdir(parents=True, exist_ok=True)
 
     window = webview.create_window(
-        title="Course Paper Writer — 本科生课程论文与实验报告工作台",
+        title="Course Paper Writer",
         url=url,
+        js_api=control_api,
+        frameless=frameless,
+        easy_drag=False,
+        shadow=True,
         width=1360,
         height=860,
         min_size=(900, 640),
-        background_color="#FAF9FF",
+        background_color="#FAF9F5",
         text_select=True,
     )
 
     def _on_closed() -> None:
         server.should_exit = True
 
+    control_api.bind(window)
     window.events.closed += _on_closed
 
     try:

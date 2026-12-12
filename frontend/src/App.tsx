@@ -26,6 +26,13 @@ import { LaunchTransition } from "./components/LaunchTransition";
 import { MarkdownView } from "./components/MarkdownView";
 import { SettingsModal } from "./components/SettingsModal";
 import { Sidebar } from "./components/Sidebar";
+import { useDesktopWindow, WindowControls } from "./components/WindowControls";
+import {
+  loadStoredEffort,
+  ReasoningEffortSlider,
+  storeEffort,
+  type ReasoningEffort,
+} from "./components/ReasoningEffortSlider";
 import type {
   ApprovalMode,
   ArtifactItem,
@@ -70,7 +77,7 @@ function getStarterCards(discipline: DisciplineType): StarterCardSpec[] {
         desc: "一手文本/史料精读卡 · 区分原述与分析 · 学术史脉络图与严谨思辨论证",
         prompt: "我需要撰写一篇 4500 字左右的文史哲法课程结课论文（学科：文史哲法），请先帮我确认具体课程、一手文献范围、核心论点与大纲。",
         icon: BookOpenText,
-        accent: "from-blue-500/15 to-indigo-500/10 text-blue-600 ring-blue-200/70",
+        accent: "from-claude-500/15 to-amber-500/10 text-claude-700 ring-claude-200/80",
       },
       {
         scenario: "term_paper",
@@ -78,7 +85,7 @@ function getStarterCards(discipline: DisciplineType): StarterCardSpec[] {
         desc: "多篇论文精读拆解 · 按流派构建对比表 · 引文多源核验与术语账本锁定",
         prompt: "我准备围绕课程核心议题写一篇文献综述（学科：文史哲法），请加载 literature_card 先帮我梳理上传参考论文的证据链与学术史脉络。",
         icon: FlaskConical,
-        accent: "from-violet-500/15 to-purple-500/10 text-violet-600 ring-violet-200/70",
+        accent: "from-amber-600/15 to-orange-500/10 text-amber-800 ring-amber-200/80",
       },
       {
         scenario: "polish_and_defense",
@@ -86,7 +93,7 @@ function getStarterCards(discipline: DisciplineType): StarterCardSpec[] {
         desc: "去空心抒情与 AI 套话 · 12 轴一致性对账 · 直出可编辑 16:9 答辩 PPT",
         prompt: "请加载 anti_defensive_polish 与 polish_and_defense，帮我润色文史哲法课程论文初稿并规划一份简洁克制的课堂展示 PPT。",
         icon: Cpu,
-        accent: "from-pink-500/15 to-rose-500/10 text-pink-600 ring-pink-200/70",
+        accent: "from-stone-500/15 to-stone-400/10 text-stone-700 ring-stone-300/80",
       },
     ];
   }
@@ -98,7 +105,7 @@ function getStarterCards(discipline: DisciplineType): StarterCardSpec[] {
         desc: "课件理论锚定 · 三线回归表与稳健性检验 · 严守相关性与因果边界",
         prompt: "我需要撰写一篇 5000 字左右的经管社科课程结课论文（学科：经管社科），请先帮我确认课程理论框架、研究假设、实证/案例设计与大纲。",
         icon: BookOpenText,
-        accent: "from-blue-500/15 to-indigo-500/10 text-blue-600 ring-blue-200/70",
+        accent: "from-claude-500/15 to-amber-500/10 text-claude-700 ring-claude-200/80",
       },
       {
         scenario: "lab_report",
@@ -106,7 +113,7 @@ function getStarterCards(discipline: DisciplineType): StarterCardSpec[] {
         desc: "先剖析样本量与缺失值 · 拦截误导图型 · Python 统计检验与规范可视化",
         prompt: "我有一份经管社科课程的实证/调研数据表（学科：经管社科），请加载 data_viz_advisor 先剖析数据分布与异常值，再设计统计分析与三线表。",
         icon: FlaskConical,
-        accent: "from-violet-500/15 to-purple-500/10 text-violet-600 ring-violet-200/70",
+        accent: "from-amber-600/15 to-orange-500/10 text-amber-800 ring-amber-200/80",
       },
       {
         scenario: "course_design",
@@ -114,7 +121,7 @@ function getStarterCards(discipline: DisciplineType): StarterCardSpec[] {
         desc: "AHP/TOPSIS/博弈/优化多模型对比 · 灵敏度检验与可落地管理对策",
         prompt: "我正在做经管类综合评价/运筹决策课程设计（学科：经管社科），请加载 math_modeling 帮我完成问题拆解、多模型对比选型与求解方案规划。",
         icon: Cpu,
-        accent: "from-pink-500/15 to-rose-500/10 text-pink-600 ring-pink-200/70",
+        accent: "from-stone-500/15 to-stone-400/10 text-stone-700 ring-stone-300/80",
       },
     ];
   }
@@ -127,7 +134,7 @@ function getStarterCards(discipline: DisciplineType): StarterCardSpec[] {
         prompt:
           "这是我《大学物理》单摆测重力加速度的 4 组实测数据（摆长 L=0.800 m，50 次全振动时间：89.72 s, 89.84 s, 89.68 s, 89.80 s），请用 Python 精确计算周期、A 类不确定度和 g，并写出误差分析。",
         icon: FlaskConical,
-        accent: "from-violet-500/15 to-purple-500/10 text-violet-600 ring-violet-200/70",
+        accent: "from-amber-600/15 to-orange-500/10 text-amber-800 ring-amber-200/80",
       },
       {
         scenario: "term_paper",
@@ -135,7 +142,7 @@ function getStarterCards(discipline: DisciplineType): StarterCardSpec[] {
         desc: "机理推导与符号表锁定 · 多面板证据链出图 · 灰度验证与 LaTeX 规范预检",
         prompt: "我需要撰写一篇理科课程结课论文/数学建模报告（学科：理科），请先帮我确认课程题目、核心推导/建模路线与论文大纲。",
         icon: BookOpenText,
-        accent: "from-blue-500/15 to-indigo-500/10 text-blue-600 ring-blue-200/70",
+        accent: "from-claude-500/15 to-amber-500/10 text-claude-700 ring-claude-200/80",
       },
       {
         scenario: "course_design",
@@ -143,7 +150,7 @@ function getStarterCards(discipline: DisciplineType): StarterCardSpec[] {
         desc: "12 类问题拆解 · 精确/启发式多模型决策矩阵 · 灵敏度检验与四轮终审",
         prompt: "我正在做理科数值仿真/数学建模大作业（学科：理科），请加载 math_modeling 先帮我拆解子问题并对比候选求解模型。",
         icon: Cpu,
-        accent: "from-pink-500/15 to-rose-500/10 text-pink-600 ring-pink-200/70",
+        accent: "from-stone-500/15 to-stone-400/10 text-stone-700 ring-stone-300/80",
       },
     ];
   }
@@ -154,7 +161,7 @@ function getStarterCards(discipline: DisciplineType): StarterCardSpec[] {
       desc: "学科分流先行 · 文献精读与字段交叉核验 · 反防御主线分章撰写与四轮终审",
       prompt: "我需要撰写一篇 4000 字左右的课程结课论文，请先向我确认具体课程与所属学科大类，再规划选题方向与论文大纲。",
       icon: BookOpenText,
-      accent: "from-blue-500/15 to-indigo-500/10 text-blue-600 ring-blue-200/70",
+      accent: "from-claude-500/15 to-amber-500/10 text-claude-700 ring-claude-200/80",
     },
     {
       scenario: "lab_report",
@@ -163,7 +170,7 @@ function getStarterCards(discipline: DisciplineType): StarterCardSpec[] {
       prompt:
         "这是我《大学物理》单摆测重力加速度的 4 组实测数据（摆长 L=0.800 m，50 次全振动时间：89.72 s, 89.84 s, 89.68 s, 89.80 s），请用 Python 精确计算周期、A 类不确定度和 g，并写出误差分析。",
       icon: FlaskConical,
-      accent: "from-violet-500/15 to-purple-500/10 text-violet-600 ring-violet-200/70",
+      accent: "from-amber-600/15 to-orange-500/10 text-amber-800 ring-amber-200/80",
     },
     {
       scenario: "course_design",
@@ -171,7 +178,7 @@ function getStarterCards(discipline: DisciplineType): StarterCardSpec[] {
       desc: "源码/SQL 语义锚定 · 多方案选型对比 · 学术架构示意图与需求↔测试闭环",
       prompt: "我正在做《数据库系统原理》课程设计，题目是高校实验室设备预约管理系统（MySQL + Spring Boot + Vue），请先帮我规划 6000 字报告大纲、技术选型对比和总体架构图。",
       icon: Cpu,
-      accent: "from-pink-500/15 to-rose-500/10 text-pink-600 ring-pink-200/70",
+      accent: "from-stone-500/15 to-stone-400/10 text-stone-700 ring-stone-300/80",
     },
   ];
 }
@@ -212,7 +219,7 @@ function ToolTraceChip({ trace }: { trace: ToolTraceItem }) {
   const label = TOOL_LABELS[trace.tool] || trace.tool;
 
   return (
-    <div className="my-1.5 rounded-xl border border-violet-100/90 bg-white/80 text-xs shadow-2xs">
+    <div className="my-1.5 rounded-xl border border-stone-200/85 bg-white/80 text-xs shadow-2xs">
       <button
         type="button"
         onClick={() => setOpen((v) => !v)}
@@ -220,31 +227,31 @@ function ToolTraceChip({ trace }: { trace: ToolTraceItem }) {
       >
         <span className="flex items-center gap-2">
           {trace.status === "running" ? (
-            <Loader2 className="h-3.5 w-3.5 animate-spin text-violet-500" />
+            <Loader2 className="h-3.5 w-3.5 animate-spin text-claude-500" />
           ) : trace.status === "ok" ? (
             <Check className="h-3.5 w-3.5 text-teal-500" />
           ) : (
-            <X className="h-3.5 w-3.5 text-pink-500" />
+            <X className="h-3.5 w-3.5 text-claude-500" />
           )}
-          <span className="font-medium text-slate-700">{label}</span>
-          <span className="font-mono text-[10px] text-slate-400">{trace.tool}</span>
+          <span className="font-medium text-stone-700">{label}</span>
+          <span className="font-mono text-[10px] text-stone-400">{trace.tool}</span>
         </span>
         {open ? (
-          <ChevronDown className="h-3.5 w-3.5 text-slate-400" />
+          <ChevronDown className="h-3.5 w-3.5 text-stone-400" />
         ) : (
-          <ChevronRight className="h-3.5 w-3.5 text-slate-400" />
+          <ChevronRight className="h-3.5 w-3.5 text-stone-400" />
         )}
       </button>
       {open && (
-        <div className="border-t border-violet-100/80 px-3 py-2 font-mono text-[11px] text-slate-600">
-          <div className="mb-1 text-[10px] font-sans text-slate-400">输入参数</div>
-          <pre className="max-h-32 overflow-auto rounded-lg bg-slate-50 p-2">
+        <div className="border-t border-stone-200/80 px-3 py-2 font-mono text-[11px] text-stone-600">
+          <div className="mb-1 text-[10px] font-sans text-stone-400">输入参数</div>
+          <pre className="max-h-32 overflow-auto rounded-lg bg-stone-50 p-2">
             {JSON.stringify(trace.args, null, 2)}
           </pre>
           {trace.result && (
             <>
-              <div className="mt-2 mb-1 text-[10px] font-sans text-slate-400">执行结果</div>
-              <pre className="max-h-36 overflow-auto rounded-lg bg-slate-50 p-2">
+              <div className="mt-2 mb-1 text-[10px] font-sans text-stone-400">执行结果</div>
+              <pre className="max-h-36 overflow-auto rounded-lg bg-stone-50 p-2">
                 {JSON.stringify(trace.result, null, 2)}
               </pre>
             </>
@@ -272,6 +279,10 @@ export default function App() {
   const [modelSettings, setModelSettings] = useState<ModelSettingsInfo | null>(null);
   const [showSettings, setShowSettings] = useState(false);
   const [showDisciplineMenu, setShowDisciplineMenu] = useState(false);
+  const desktopWin = useDesktopWindow();
+  const [reasoningEffort, setReasoningEffort] = useState<ReasoningEffort>(loadStoredEffort);
+  const reasoningEffortRef = useRef<ReasoningEffort>(reasoningEffort);
+  reasoningEffortRef.current = reasoningEffort;
   const [showInspector, setShowInspector] = useState(() =>
     typeof window !== "undefined" ? window.innerWidth >= 1180 : true
   );
@@ -544,7 +555,7 @@ export default function App() {
     try {
       await streamChat(
         sid,
-        { message: text },
+        { message: text, reasoning_effort: reasoningEffortRef.current },
         {
           onToken: (piece) => {
             updateAssistantTurn(assistantMsgId, (t) => ({
@@ -668,6 +679,13 @@ export default function App() {
 
   return (
     <div className="aurora-canvas relative h-screen w-screen overflow-hidden">
+      {desktopWin.frameless && (
+        <WindowControls
+          maximized={desktopWin.maximized}
+          onToggleMaximize={() => void desktopWin.toggleMaximize()}
+          onResized={() => desktopWin.setMaximized(false)}
+        />
+      )}
       {user && (
         <div
           className={`cpw-workspace-shell relative flex h-full w-full overflow-hidden ${
@@ -690,18 +708,18 @@ export default function App() {
         >
           {/* Full-window drag-and-drop frosted overlay */}
           {dragOver && (
-            <div className="pointer-events-none absolute inset-0 z-50 flex items-center justify-center bg-violet-100/60 backdrop-blur-md">
-              <div className="glass-card flex flex-col items-center gap-3 rounded-3xl border-2 border-dashed border-violet-400 px-12 py-10">
-                <UploadCloud className="h-10 w-10 text-violet-500" />
-                <div className="text-base font-semibold text-slate-800">松开即可挂载课程资料</div>
-                <div className="text-xs text-slate-500">支持 PPTX · PDF · DOCX · CSV · XLSX · 源码</div>
+            <div className="pointer-events-none absolute inset-0 z-50 flex items-center justify-center bg-claude-100/60 backdrop-blur-md">
+              <div className="glass-card flex flex-col items-center gap-3 rounded-3xl border-2 border-dashed border-claude-400 px-12 py-10">
+                <UploadCloud className="h-10 w-10 text-claude-500" />
+                <div className="text-base font-semibold text-stone-800">松开即可挂载课程资料</div>
+                <div className="text-xs text-stone-500">支持 PPTX · PDF · DOCX · CSV · XLSX · 源码</div>
               </div>
             </div>
           )}
 
           {/* Toast Notification */}
           {toast && (
-            <div className="glass-card fixed top-16 left-1/2 z-50 -translate-x-1/2 rounded-full border-violet-200 px-4 py-2 text-xs font-medium text-violet-800 shadow-lg">
+            <div className="glass-card fixed top-16 left-1/2 z-50 -translate-x-1/2 rounded-full border-claude-200 px-4 py-2 text-xs font-medium text-claude-800 shadow-lg">
               {toast}
             </div>
           )}
@@ -741,15 +759,22 @@ export default function App() {
       {/* Center Workspace */}
       <main className="flex min-w-0 flex-1 flex-col overflow-hidden">
         {/* Minimalist Top Bar */}
-        <header className="relative z-20 flex min-h-14 shrink-0 flex-wrap items-center justify-between gap-2 border-b border-violet-100/80 bg-white/55 px-5 py-2 backdrop-blur-md">
+        <header
+          className={`pywebview-drag-region relative z-20 flex min-h-14 shrink-0 flex-wrap items-center justify-between gap-2 border-b border-stone-200/80 bg-white/55 py-2 pl-5 backdrop-blur-md ${
+            desktopWin.frameless ? (showInspector ? "pr-[148px] xl:pr-5" : "pr-[148px]") : "pr-5"
+          }`}
+          onDoubleClick={(e) => {
+            if (desktopWin.frameless && e.target === e.currentTarget) void desktopWin.toggleMaximize();
+          }}
+        >
           <div className="flex min-w-0 items-center gap-2">
-            <h2 className="truncate text-sm font-semibold text-slate-800">
+            <h2 className="truncate text-sm font-semibold text-stone-800">
               {sessionState?.project_meta.title ||
                 sessionState?.project_meta.course_name ||
                 "新课程写作任务"}
             </h2>
             {sessionState?.scenario && (
-              <span className="shrink-0 whitespace-nowrap rounded-full bg-violet-100/80 px-2.5 py-0.5 text-[11px] font-medium text-violet-700">
+              <span className="shrink-0 whitespace-nowrap rounded-full bg-claude-100/80 px-2.5 py-0.5 text-[11px] font-medium text-claude-700">
                 {SCENARIO_LABELS[sessionState.scenario]}
               </span>
             )}
@@ -759,8 +784,8 @@ export default function App() {
                 onClick={() => setShowDisciplineMenu((v) => !v)}
                 className={`inline-flex items-center gap-1 whitespace-nowrap rounded-full px-2.5 py-0.5 text-[11px] font-medium transition ${
                   sessionState?.project_meta.discipline
-                    ? "bg-blue-50 text-blue-700 ring-1 ring-blue-200/80 hover:bg-blue-100/70"
-                    : "bg-white/80 text-slate-500 ring-1 ring-violet-200/70 hover:text-violet-700"
+                    ? "bg-stone-100 text-stone-700 ring-1 ring-stone-200/90 hover:bg-stone-200/70"
+                    : "bg-white/80 text-stone-500 ring-1 ring-claude-200/70 hover:text-claude-700"
                 }`}
                 title="点击设置或切换当前课程所属学科大类"
               >
@@ -771,8 +796,8 @@ export default function App() {
                 <ChevronDown className="h-2.5 w-2.5 opacity-70" />
               </button>
               {showDisciplineMenu && (
-                <div className="glass-card absolute left-0 top-7 z-40 w-56 rounded-2xl border border-violet-200/90 p-1.5 shadow-xl">
-                  <div className="px-2.5 py-1 text-[10px] font-medium text-slate-400">选择课程学科大类</div>
+                <div className="glass-card absolute left-0 top-7 z-40 w-56 rounded-2xl border border-claude-200/90 p-1.5 shadow-xl">
+                  <div className="px-2.5 py-1 text-[10px] font-medium text-stone-400">选择课程学科大类</div>
                   {DISCIPLINE_OPTIONS.map((opt) => {
                     const active = sessionState?.project_meta.discipline === opt.key;
                     return (
@@ -782,15 +807,15 @@ export default function App() {
                         onClick={() => void handleDisciplineChange(opt.key)}
                         className={`flex w-full items-center justify-between rounded-xl px-2.5 py-1.5 text-left text-xs transition ${
                           active
-                            ? "bg-violet-50 font-semibold text-violet-700"
-                            : "text-slate-700 hover:bg-slate-50"
+                            ? "bg-claude-50 font-semibold text-claude-700"
+                            : "text-stone-700 hover:bg-stone-50"
                         }`}
                       >
                         <div>
                           <div>{opt.label}</div>
-                          <div className="text-[10px] font-normal text-slate-400">{opt.hint}</div>
+                          <div className="text-[10px] font-normal text-stone-400">{opt.hint}</div>
                         </div>
-                        {active && <Check className="h-3.5 w-3.5 text-violet-600" />}
+                        {active && <Check className="h-3.5 w-3.5 text-claude-600" />}
                       </button>
                     );
                   })}
@@ -801,7 +826,7 @@ export default function App() {
 
           <div className="flex shrink-0 items-center gap-2">
             {/* Codex-style Approval Mode Segmented Control */}
-            <div className="flex shrink-0 items-center rounded-xl bg-violet-50/80 p-0.5 text-[11px] font-medium ring-1 ring-violet-100">
+            <div className="flex shrink-0 items-center rounded-xl bg-stone-100/80 p-0.5 text-[11px] font-medium ring-1 ring-stone-200/80">
               {(
                 [
                   { mode: "strict", label: "逐步确认" },
@@ -815,8 +840,8 @@ export default function App() {
                   onClick={() => void handleModeChange(item.mode)}
                   className={`whitespace-nowrap rounded-lg px-2.5 py-1 transition ${
                     approvalMode === item.mode
-                      ? "bg-white text-violet-700 shadow-2xs"
-                      : "text-slate-500 hover:text-slate-800"
+                      ? "bg-white text-claude-700 shadow-2xs"
+                      : "text-stone-500 hover:text-stone-800"
                   }`}
                 >
                   {item.label}
@@ -830,14 +855,14 @@ export default function App() {
                 onClick={() => setShowSettings(true)}
                 className={`inline-flex shrink-0 whitespace-nowrap items-center gap-1.5 rounded-xl px-2.5 py-1 text-[11px] font-medium transition ${
                   modelSettings?.has_effective_api_key
-                    ? "bg-white/80 text-slate-600 ring-1 ring-violet-100 hover:border-violet-300 hover:text-violet-700"
-                    : "bg-gradient-to-r from-blue-50 via-violet-50 to-pink-50 text-violet-700 ring-1 ring-violet-200/90 hover:ring-violet-300"
+                    ? "bg-white/80 text-stone-600 ring-1 ring-stone-200/80 hover:border-claude-300 hover:text-claude-700"
+                    : "bg-claude-50 text-claude-700 ring-1 ring-claude-200/90 hover:ring-claude-300"
                 }`}
                 title="配置大模型 API Key、Base URL 与联网检索"
               >
                 <span
                   className={`h-1.5 w-1.5 rounded-full ${
-                    modelSettings?.has_effective_api_key ? "bg-teal-400" : "bg-pink-400"
+                    modelSettings?.has_effective_api_key ? "bg-emerald-500" : "bg-claude-400"
                   }`}
                 />
                 <SlidersHorizontal className="h-3 w-3" />
@@ -848,8 +873,8 @@ export default function App() {
             <button
               type="button"
               onClick={() => setShowInspector((v) => !v)}
-              className="shrink-0 rounded-xl p-2 text-slate-500 transition hover:bg-white/80 hover:text-violet-700"
-              title="切换右侧一致性账本"
+              className="shrink-0 rounded-xl p-2 text-stone-500 transition hover:bg-white/80 hover:text-claude-700"
+              title="显示 / 隐藏右侧「写作进度与生成文件」面板"
             >
               {showInspector ? (
                 <PanelRightClose className="h-4 w-4" />
@@ -867,7 +892,7 @@ export default function App() {
             (sk): sk is SpecialistSkillType => sk in SPECIALIST_SKILL_LABELS
           );
           return (
-            <div className="flex shrink-0 items-center justify-between gap-3 overflow-x-auto border-b border-violet-100/70 bg-white/40 px-5 py-1.5 backdrop-blur-sm">
+            <div className="flex shrink-0 items-center justify-between gap-3 overflow-x-auto border-b border-stone-200/70 bg-white/40 px-5 py-1.5 backdrop-blur-sm">
               <div className="flex items-center gap-1 text-[11px]">
                 {WORKFLOW_STAGES.map((st, idx) => {
                   const done = activeIdx > idx;
@@ -879,15 +904,15 @@ export default function App() {
                           current
                             ? "brand-gradient-bg text-white shadow-2xs"
                             : done
-                              ? "bg-violet-50/90 text-violet-600"
-                              : "text-slate-400"
+                              ? "bg-claude-50/90 text-claude-600"
+                              : "text-stone-400"
                         }`}
                       >
                         {done && <Check className="h-2.5 w-2.5 text-teal-500" />}
                         {st.label}
                       </span>
                       {idx < WORKFLOW_STAGES.length - 1 && (
-                        <span className="text-[10px] text-violet-200">→</span>
+                        <span className="text-[10px] text-claude-200">→</span>
                       )}
                     </div>
                   );
@@ -899,7 +924,7 @@ export default function App() {
                   {activeSpecialists.map((sk) => (
                     <span
                       key={sk}
-                      className="whitespace-nowrap rounded-full bg-pink-50/85 px-2 py-0.5 text-[10px] font-medium text-pink-600 ring-1 ring-pink-200/70"
+                      className="whitespace-nowrap rounded-full bg-claude-50/85 px-2 py-0.5 text-[10px] font-medium text-claude-600 ring-1 ring-claude-200/70"
                     >
                       {SPECIALIST_SKILL_LABELS[sk]}
                     </span>
@@ -916,16 +941,16 @@ export default function App() {
             {messages.length === 0 ? (
               <div className="py-10">
                 <div className="mb-8 text-center">
-                  <div className="mb-3 inline-flex items-center gap-1.5 rounded-full border border-violet-200/80 bg-white/80 px-3.5 py-1 text-[11px] font-medium text-violet-600 shadow-2xs">
-                    <Sparkles className="h-3.5 w-3.5 text-pink-500" />
+                  <div className="mb-3 inline-flex items-center gap-1.5 rounded-full border border-claude-200/80 bg-white/80 px-3.5 py-1 text-[11px] font-medium text-claude-600 shadow-2xs">
+                    <Sparkles className="h-3.5 w-3.5 text-claude-500" />
                     学科分流先行 · 文献精读与数据剖析 · 出版级图表与架构图 · 可编辑答辩 PPT
                   </div>
-                  <h1 className="text-2xl font-bold tracking-tight text-slate-900">
+                  <h1 className="text-2xl font-bold tracking-tight text-stone-900">
                     让每一篇
                     <span className="brand-gradient-text mx-1.5">结课论文、实验报告与课程设计</span>
                     更有章法
                   </h1>
-                  <p className="mx-auto mt-2.5 max-w-lg text-xs leading-relaxed text-slate-500">
+                  <p className="mx-auto mt-2.5 max-w-lg text-xs leading-relaxed text-stone-500">
                     先选学科大类（或由 Agent 在开写前主动提问确认），再上传课件、实验数据或源码——从大纲拍板到四轮终审与答辩 PPT 全程可控。
                   </p>
                 </div>
@@ -933,11 +958,11 @@ export default function App() {
                 {/* Pre-Creation Discipline Selector */}
                 <div className="glass-card mb-5 rounded-2xl p-3.5">
                   <div className="mb-2.5 flex flex-wrap items-center justify-between gap-2 px-1">
-                    <div className="flex items-center gap-1.5 text-xs font-semibold text-slate-700">
-                      <GraduationCap className="h-3.5 w-3.5 text-violet-500" />
+                    <div className="flex items-center gap-1.5 text-xs font-semibold text-stone-700">
+                      <GraduationCap className="h-3.5 w-3.5 text-claude-500" />
                       <span>开始创作前：确认你的课程学科大类</span>
                     </div>
-                    <span className="text-[11px] text-slate-400">
+                    <span className="text-[11px] text-stone-400">
                       {sessionState?.project_meta.discipline
                         ? `已锁定：${DISCIPLINE_LABELS[sessionState.project_meta.discipline]}（自动定制写作结构、图表与终审标准）`
                         : "不提前选择也可直接发消息，Agent 会在开写前向你提问确认"}
@@ -953,8 +978,8 @@ export default function App() {
                           onClick={() => void handleDisciplineChange(active ? "" : opt.key)}
                           className={`flex min-w-[126px] flex-1 flex-col items-start rounded-xl px-3 py-2 text-left transition ${
                             active
-                              ? "brand-gradient-bg text-white shadow-sm shadow-violet-300/40"
-                              : "border border-violet-100/90 bg-white/80 text-slate-700 hover:border-violet-300 hover:bg-violet-50/50"
+                              ? "brand-gradient-bg text-white shadow-sm shadow-claude-300/40"
+                              : "border border-stone-200/85 bg-white/80 text-stone-700 hover:border-claude-300 hover:bg-claude-50/50"
                           }`}
                         >
                           <div className="flex w-full items-center justify-between gap-1 text-xs font-semibold">
@@ -963,7 +988,7 @@ export default function App() {
                           </div>
                           <span
                             className={`mt-0.5 whitespace-nowrap text-[10px] ${
-                              active ? "text-white/85" : "text-slate-400"
+                              active ? "text-white/85" : "text-stone-400"
                             }`}
                           >
                             {opt.hint}
@@ -982,17 +1007,17 @@ export default function App() {
                         key={`${card.scenario}_${idx}`}
                         type="button"
                         onClick={() => void sendMessage(card.prompt)}
-                        className="glass-card group flex flex-col items-start rounded-2xl p-4 text-left transition hover:-translate-y-0.5 hover:border-violet-300/80 hover:shadow-md"
+                        className="glass-card group flex flex-col items-start rounded-2xl p-4 text-left transition hover:-translate-y-0.5 hover:border-claude-300/80 hover:shadow-md"
                       >
                         <div
                           className={`mb-3 inline-flex h-9 w-9 items-center justify-center rounded-xl bg-gradient-to-br ring-1 ${card.accent}`}
                         >
                           <Icon className="h-4 w-4" />
                         </div>
-                        <div className="text-sm font-semibold text-slate-800 group-hover:text-violet-700">
+                        <div className="text-sm font-semibold text-stone-800 group-hover:text-claude-700">
                           {card.title}
                         </div>
-                        <p className="mt-1.5 text-xs leading-relaxed text-slate-500">{card.desc}</p>
+                        <p className="mt-1.5 text-xs leading-relaxed text-stone-500">{card.desc}</p>
                       </button>
                     );
                   })}
@@ -1006,7 +1031,7 @@ export default function App() {
                       onClick={() => {
                         setInput(act.prompt);
                       }}
-                      className="rounded-full border border-violet-200/80 bg-white/80 px-3.5 py-1.5 text-[11px] font-medium text-slate-600 shadow-2xs transition hover:border-violet-300 hover:bg-violet-50/70 hover:text-violet-700"
+                      className="rounded-full border border-claude-200/80 bg-white/80 px-3.5 py-1.5 text-[11px] font-medium text-stone-600 shadow-2xs transition hover:border-claude-300 hover:bg-stone-100/75 hover:text-claude-700"
                     >
                       {act.label}
                     </button>
@@ -1018,9 +1043,9 @@ export default function App() {
                     <button
                       type="button"
                       onClick={() => setShowSettings(true)}
-                      className="inline-flex items-center gap-2 rounded-full border border-pink-200/90 bg-white/90 px-4 py-2 text-xs font-medium text-violet-700 shadow-2xs transition hover:border-violet-300 hover:bg-violet-50/60"
+                      className="inline-flex items-center gap-2 rounded-full border border-claude-200/90 bg-white/90 px-4 py-2 text-xs font-medium text-claude-700 shadow-2xs transition hover:border-claude-300 hover:bg-claude-50/60"
                     >
-                      <SlidersHorizontal className="h-3.5 w-3.5 text-pink-500" />
+                      <SlidersHorizontal className="h-3.5 w-3.5 text-claude-500" />
                       首次使用请先配置你的大模型 API Key（支持 DeepSeek / 通义千问 / Kimi / OpenAI）
                     </button>
                   </div>
@@ -1032,13 +1057,13 @@ export default function App() {
                     target="_blank"
                     rel="noopener noreferrer"
                     title="访问开源作者 GitHub 主页 (https://github.com/yyue050928-ux)"
-                    className="inline-flex items-center gap-1.5 rounded-full border border-violet-200/75 bg-white/75 px-3.5 py-1 text-[11px] text-slate-500 shadow-2xs backdrop-blur-sm transition hover:border-violet-300 hover:bg-violet-50/70 hover:text-violet-700"
+                    className="inline-flex items-center gap-1.5 rounded-full border border-claude-200/75 bg-white/75 px-3.5 py-1 text-[11px] text-stone-500 shadow-2xs backdrop-blur-sm transition hover:border-claude-300 hover:bg-stone-100/75 hover:text-claude-700"
                   >
-                    <svg viewBox="0 0 16 16" fill="currentColor" className="h-3.5 w-3.5 shrink-0 text-slate-600" aria-hidden="true">
+                    <svg viewBox="0 0 16 16" fill="currentColor" className="h-3.5 w-3.5 shrink-0 text-stone-600" aria-hidden="true">
                       <path d="M8 0C3.58 0 0 3.58 0 8c0 3.54 2.29 6.53 5.47 7.59.4.07.55-.17.55-.38 0-.19-.01-.82-.01-1.49-2.01.37-2.53-.49-2.69-.94-.09-.23-.48-.94-.82-1.13-.28-.15-.68-.52-.01-.53.63-.01 1.08.58 1.23.82.72 1.21 1.87.87 2.33.66.07-.52.28-.87.51-1.07-1.78-.2-3.64-.89-3.64-3.95 0-.87.31-1.59.82-2.15-.08-.2-.36-1.02.08-2.12 0 0 .67-.21 2.2.82.64-.18 1.32-.27 2-.27s1.36.09 2 .27c1.53-1.04 2.2-.82 2.2-.82.44 1.1.16 1.92.08 2.12.51.56.82 1.27.82 2.15 0 3.07-1.87 3.75-3.65 3.95.29.25.54.73.54 1.48 0 1.07-.01 1.93-.01 2.2 0 .21.15.46.55.38A8.01 8.01 0 0 0 16 8c0-4.42-3.58-8-8-8Z" />
                     </svg>
                     <span>GitHub 认证作者</span>
-                    <span className="font-semibold text-violet-700">@yyue050928-ux</span>
+                    <span className="font-semibold text-claude-700">@yyue050928-ux</span>
                   </a>
                 </div>
               </div>
@@ -1047,17 +1072,17 @@ export default function App() {
                 {messages.map((m) =>
                   m.role === "user" ? (
                     <div key={m.id} className="flex justify-end">
-                      <div className="max-w-[82%] rounded-2xl rounded-br-md border border-blue-200/70 bg-gradient-to-br from-blue-50/95 via-indigo-50/90 to-violet-50/85 px-4 py-3 text-sm leading-relaxed text-slate-800 shadow-2xs">
+                      <div className="max-w-[82%] rounded-2xl rounded-br-md border border-stone-200/90 bg-[#f0eee6] px-4 py-3 text-sm leading-relaxed text-stone-900 shadow-2xs">
                         {m.content}
                       </div>
                     </div>
                   ) : (
                     <div key={m.id} className="space-y-1.5">
-                      <div className="flex items-center gap-2 text-[11px] font-medium text-violet-500">
+                      <div className="flex items-center gap-2 text-[11px] font-medium text-claude-500">
                         <span className="brand-gradient-bg inline-block h-2 w-2 rounded-full" />
                         <span>Course Paper Writer</span>
                         {m.streaming && (
-                          <Loader2 className="h-3 w-3 animate-spin text-pink-400" />
+                          <Loader2 className="h-3 w-3 animate-spin text-claude-400" />
                         )}
                       </div>
 
@@ -1104,13 +1129,13 @@ export default function App() {
           <div className="mx-auto max-w-[780px]">
             {files.length > 0 && (
               <div className="mb-2 flex flex-wrap items-center gap-1.5 px-1">
-                <span className="text-[10px] text-slate-400">快速引用：</span>
+                <span className="text-[10px] text-stone-400">快速引用：</span>
                 {files.slice(0, 6).map((f) => (
                   <button
                     key={f.name}
                     type="button"
                     onClick={() => setInput((prev) => `${prev}${prev ? " " : ""}@${f.name} `)}
-                    className="rounded-full border border-violet-200/70 bg-white/80 px-2.5 py-0.5 text-[11px] text-violet-700 transition hover:bg-violet-50"
+                    className="rounded-full border border-claude-200/70 bg-white/80 px-2.5 py-0.5 text-[11px] text-claude-700 transition hover:bg-claude-50"
                   >
                     @{f.name}
                   </button>
@@ -1118,12 +1143,12 @@ export default function App() {
               </div>
             )}
 
-            <div className="glass-card flex items-end gap-2 rounded-2xl p-2.5 transition focus-within:border-violet-400/70 focus-within:ring-2 focus-within:ring-violet-200/60">
+            <div className="glass-card flex items-end gap-2 rounded-2xl p-2.5 transition focus-within:border-claude-400/70 focus-within:ring-2 focus-within:ring-claude-200/60">
               <button
                 type="button"
                 title="上传课程课件、数据表或源码"
                 onClick={() => composerFileRef.current?.click()}
-                className="rounded-xl p-2.5 text-slate-400 transition hover:bg-violet-50 hover:text-violet-600"
+                className="rounded-xl p-2.5 text-stone-400 transition hover:bg-claude-50 hover:text-claude-600"
               >
                 <Paperclip className="h-4 w-4" />
               </button>
@@ -1151,8 +1176,19 @@ export default function App() {
                   }
                 }}
                 placeholder="输入课程题目、实验数据或修改需求…（支持拖入课件）"
-                className="max-h-40 min-h-[40px] flex-1 resize-none bg-transparent py-2 text-sm text-slate-800 placeholder:text-slate-400 focus:outline-none"
+                className="max-h-40 min-h-[40px] min-w-0 flex-1 resize-none bg-transparent py-2 text-sm text-stone-800 placeholder:text-stone-400 focus:outline-none"
               />
+
+              {modelSettings?.has_effective_api_key && (
+                <ReasoningEffortSlider
+                  value={reasoningEffort}
+                  disabled={streaming}
+                  onChange={(v) => {
+                    setReasoningEffort(v);
+                    storeEffort(v);
+                  }}
+                />
+              )}
 
               {streaming ? (
                 <button
@@ -1168,7 +1204,7 @@ export default function App() {
                   type="button"
                   disabled={!input.trim()}
                   onClick={() => void sendMessage()}
-                  className="brand-gradient-bg flex h-10 w-10 shrink-0 items-center justify-center rounded-xl text-white shadow-sm shadow-violet-300/50 transition hover:opacity-95 disabled:opacity-35"
+                  className="brand-gradient-bg flex h-10 w-10 shrink-0 items-center justify-center rounded-xl text-white shadow-sm shadow-claude-300/50 transition hover:opacity-95 disabled:opacity-35"
                   title="发送"
                 >
                   <ArrowUp className="h-4 w-4" />
@@ -1183,7 +1219,7 @@ export default function App() {
       {showInspector && (
         <>
           <div
-            className="fixed inset-0 z-30 bg-slate-900/15 backdrop-blur-[1px] xl:hidden"
+            className="fixed inset-0 z-30 bg-stone-900/15 backdrop-blur-[1px] xl:hidden"
             onClick={() => setShowInspector(false)}
           />
           <div className="fixed right-0 top-0 z-40 h-full shadow-2xl xl:static xl:z-auto xl:shadow-none">
@@ -1193,6 +1229,8 @@ export default function App() {
               onQuickPrompt={(p) => void sendMessage(p)}
               onCitationStyleChange={(style) => void handleCitationStyleChange(style)}
               onClose={() => setShowInspector(false)}
+              reserveTitleBar={desktopWin.frameless}
+              onToggleMaximize={() => void desktopWin.toggleMaximize()}
             />
           </div>
         </>
