@@ -20,6 +20,7 @@ import {
 } from "lucide-react";
 import { api, getStoredToken, setStoredToken, streamChat } from "./api";
 import { ApprovalCard } from "./components/ApprovalCard";
+import { ComposerModelPicker } from "./components/ComposerModelPicker";
 import { ConfirmStepCard } from "./components/ConfirmStepCard";
 import { InspectorPanel } from "./components/InspectorPanel";
 import { LaunchTransition } from "./components/LaunchTransition";
@@ -37,6 +38,7 @@ import type {
   ApprovalMode,
   ArtifactItem,
   AuthUser,
+  AvailableModelsResponse,
   ChatTurnItem,
   CitationStyleType,
   CLIQuotaInfo,
@@ -278,6 +280,9 @@ export default function App() {
   const [artifacts, setArtifacts] = useState<ArtifactItem[]>([]);
   const [approvalMode, setApprovalMode] = useState<ApprovalMode>("confirm");
   const [modelSettings, setModelSettings] = useState<ModelSettingsInfo | null>(null);
+  const [availableModels, setAvailableModels] = useState<AvailableModelsResponse | null>(null);
+  const [loadingModels, setLoadingModels] = useState(false);
+  const [switchingModel, setSwitchingModel] = useState(false);
   const [showSettings, setShowSettings] = useState(false);
   const [settingsInitialTab, setSettingsInitialTab] = useState<"api" | "cli" | undefined>(undefined);
   const [cliQuotas, setCliQuotas] = useState<Record<"codex_cli" | "antigravity_cli", CLIQuotaInfo> | null>(null);
@@ -301,6 +306,7 @@ export default function App() {
   const abortRef = useRef<AbortController | null>(null);
   const bottomRef = useRef<HTMLDivElement | null>(null);
   const composerFileRef = useRef<HTMLInputElement | null>(null);
+  const composerTextareaRef = useRef<HTMLTextAreaElement | null>(null);
 
   const notify = (msg: string) => {
     setToast(msg);
@@ -316,6 +322,18 @@ export default function App() {
       // Keep UI responsive if quota query fails transiently
     } finally {
       setLoadingCliQuotas(false);
+    }
+  }, []);
+
+  const refreshAvailableModels = useCallback(async (forceRefresh = false) => {
+    setLoadingModels(true);
+    try {
+      const res = await api.getModels(forceRefresh);
+      setAvailableModels(res);
+    } catch {
+      // Keep composer usable even if remote /models probe fails transiently
+    } finally {
+      setLoadingModels(false);
     }
   }, []);
 
@@ -423,10 +441,36 @@ export default function App() {
     })();
   }, [user, refreshSessions, loadSessionDetail, clearActiveSession, refreshCliQuotas]);
 
+  // Auto-fetch selectable models whenever active backend credentials/provider become ready
+  useEffect(() => {
+    if (!user || !modelSettings) return;
+    const ready = Boolean(modelSettings.has_effective_backend ?? modelSettings.has_effective_api_key);
+    if (!ready) {
+      setAvailableModels(null);
+      return;
+    }
+    void refreshAvailableModels(false);
+  }, [
+    user,
+    modelSettings?.llm_provider,
+    modelSettings?.llm_base_url,
+    modelSettings?.has_effective_backend,
+    modelSettings?.has_effective_api_key,
+    refreshAvailableModels,
+  ]);
+
   // Smooth scroll to bottom on message updates
   useEffect(() => {
     bottomRef.current?.scrollIntoView({ behavior: "smooth" });
   }, [messages]);
+
+  // Auto-grow composer textarea height smoothly up to 160px
+  useEffect(() => {
+    const el = composerTextareaRef.current;
+    if (!el) return;
+    el.style.height = "auto";
+    el.style.height = `${Math.min(el.scrollHeight, 160)}px`;
+  }, [input]);
 
   // Auto-collapse right inspector on narrow/split-screen viewports (<1180px)
   useEffect(() => {
@@ -467,6 +511,47 @@ export default function App() {
       await api.setApprovalMode(activeSessionId, mode);
     } catch (err) {
       notify(err instanceof Error ? err.message : "切换审批模式失败");
+    }
+  };
+
+  const handleQuickSwitchModel = async (modelId: string) => {
+    if (!modelSettings || switchingModel) return;
+    const provider = modelSettings.llm_provider || "api";
+    const isCli = provider === "codex_cli" || provider === "antigravity_cli";
+    setSwitchingModel(true);
+    try {
+      const updated = await api.saveSettings(
+        isCli
+          ? { llm_provider: provider, cli_model: modelId }
+          : { llm_provider: "api", llm_model: modelId }
+      );
+      setModelSettings(updated);
+      setAvailableModels((prev) =>
+        prev && prev.provider === provider
+          ? {
+              ...prev,
+              current_model: modelId,
+              models:
+                modelId && !prev.models.some((m) => m.id === modelId)
+                  ? [{ id: modelId, label: modelId }, ...prev.models]
+                  : prev.models,
+            }
+          : prev
+      );
+      const matched = availableModels?.models.find((m) => m.id === modelId);
+      if (isCli && !modelId) {
+        notify(
+          provider === "codex_cli"
+            ? "已恢复跟随 Codex CLI 默认模型"
+            : "已恢复跟随 Antigravity CLI 默认模型"
+        );
+      } else {
+        notify(`已切换模型：${matched?.label || modelId}`);
+      }
+    } catch (err) {
+      notify(err instanceof Error ? err.message : "切换模型失败");
+    } finally {
+      setSwitchingModel(false);
     }
   };
 
@@ -803,6 +888,11 @@ export default function App() {
         }}
         onSaved={(next) => {
           setModelSettings(next);
+          if (next.has_effective_backend ?? next.has_effective_api_key) {
+            void refreshAvailableModels(true);
+          } else {
+            setAvailableModels(null);
+          }
           if (
             next.cli_backends_enabled &&
             (next.llm_provider === "codex_cli" || next.llm_provider === "antigravity_cli") &&
@@ -914,38 +1004,6 @@ export default function App() {
                 </button>
               ))}
             </div>
-
-            {(health?.allow_user_api_keys ?? true) && (() => {
-              const backendReady = Boolean(
-                modelSettings?.has_effective_backend ?? modelSettings?.has_effective_api_key
-              );
-              const btnLabel =
-                modelSettings?.llm_provider === "codex_cli"
-                  ? "Codex CLI"
-                  : modelSettings?.llm_provider === "antigravity_cli"
-                    ? "Antigravity CLI"
-                    : "模型设置";
-              return (
-                <button
-                  type="button"
-                  onClick={() => setShowSettings(true)}
-                  className={`inline-flex shrink-0 whitespace-nowrap items-center gap-1.5 rounded-xl px-2.5 py-1 text-[11px] font-medium transition ${
-                    backendReady
-                      ? "bg-white/80 text-stone-600 ring-1 ring-stone-200/80 hover:border-claude-300 hover:text-claude-700"
-                      : "bg-claude-50 text-claude-700 ring-1 ring-claude-200/90 hover:ring-claude-300"
-                  }`}
-                  title="配置大模型 API Key 或本地官方 CLI（Codex / Antigravity）"
-                >
-                  <span
-                    className={`h-1.5 w-1.5 rounded-full ${
-                      backendReady ? "bg-emerald-500" : "bg-claude-400"
-                    }`}
-                  />
-                  <SlidersHorizontal className="h-3 w-3" />
-                  {btnLabel}
-                </button>
-              );
-            })()}
 
             <button
               type="button"
@@ -1204,7 +1262,7 @@ export default function App() {
         </div>
 
         {/* Floating Bottom Composer */}
-        <div className="shrink-0 px-6 pb-5 pt-2">
+        <div className="relative z-20 shrink-0 px-6 pb-5 pt-2">
           <div className="mx-auto max-w-[780px]">
             {files.length > 0 && (
               <div className="mb-2 flex flex-wrap items-center gap-1.5 px-1">
@@ -1222,75 +1280,115 @@ export default function App() {
               </div>
             )}
 
-            <div className="glass-card flex items-end gap-2 rounded-2xl p-2.5 transition focus-within:border-claude-400/70 focus-within:ring-2 focus-within:ring-claude-200/60">
-              <button
-                type="button"
-                title="上传课程课件、数据表或源码"
-                onClick={() => composerFileRef.current?.click()}
-                className="rounded-xl p-2.5 text-stone-400 transition hover:bg-claude-50 hover:text-claude-600"
-              >
-                <Paperclip className="h-4 w-4" />
-              </button>
-              <input
-                ref={composerFileRef}
-                type="file"
-                multiple
-                className="hidden"
-                onChange={(e) => {
-                  if (e.target.files?.length) {
-                    void handleUploadFiles(e.target.files);
-                    e.target.value = "";
-                  }
-                }}
-              />
+            <div className="glass-card rounded-2xl transition focus-within:border-claude-400/70 focus-within:ring-2 focus-within:ring-claude-200/60">
+              <div className="px-3.5 pt-2.5 pb-1">
+                <textarea
+                  ref={composerTextareaRef}
+                  rows={1}
+                  value={input}
+                  onChange={(e) => setInput(e.target.value)}
+                  onKeyDown={(e) => {
+                    if (e.key === "Enter" && !e.shiftKey) {
+                      e.preventDefault();
+                      void sendMessage();
+                    }
+                  }}
+                  placeholder="输入课程题目、实验数据或修改需求…（支持拖入课件）"
+                  className="max-h-40 min-h-[36px] w-full resize-none bg-transparent py-1 text-sm leading-relaxed text-stone-800 placeholder:text-stone-400 focus:outline-none"
+                />
+              </div>
 
-              <textarea
-                rows={1}
-                value={input}
-                onChange={(e) => setInput(e.target.value)}
-                onKeyDown={(e) => {
-                  if (e.key === "Enter" && !e.shiftKey) {
-                    e.preventDefault();
-                    void sendMessage();
-                  }
-                }}
-                placeholder="输入课程题目、实验数据或修改需求…（支持拖入课件）"
-                className="max-h-40 min-h-[40px] min-w-0 flex-1 resize-none bg-transparent py-2 text-sm text-stone-800 placeholder:text-stone-400 focus:outline-none"
-              />
-
-              {modelSettings?.llm_provider !== "codex_cli" &&
-                modelSettings?.llm_provider !== "antigravity_cli" &&
-                (modelSettings?.has_effective_backend ?? modelSettings?.has_effective_api_key) && (
-                  <ReasoningEffortSlider
-                    value={reasoningEffort}
-                    disabled={streaming}
-                    onChange={(v) => {
-                      setReasoningEffort(v);
-                      storeEffort(v);
+              {/* Codex-style bottom composer toolbar: attach + model selector on left, effort + send on right */}
+              <div className="flex items-center justify-between gap-2 px-2 pb-2 pt-0.5">
+                <div className="flex min-w-0 items-center gap-1">
+                  <button
+                    type="button"
+                    title="上传课程课件、数据表或源码"
+                    onClick={() => composerFileRef.current?.click()}
+                    className="shrink-0 rounded-xl p-2 text-stone-400 transition hover:bg-stone-100/90 hover:text-claude-600"
+                  >
+                    <Paperclip className="h-4 w-4" />
+                  </button>
+                  <input
+                    ref={composerFileRef}
+                    type="file"
+                    multiple
+                    className="hidden"
+                    onChange={(e) => {
+                      if (e.target.files?.length) {
+                        void handleUploadFiles(e.target.files);
+                        e.target.value = "";
+                      }
                     }}
                   />
-                )}
 
-              {streaming ? (
-                <button
-                  type="button"
-                  onClick={() => abortRef.current?.abort()}
-                  className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl bg-rose-500 text-white shadow-sm transition hover:bg-rose-600"
-                  title="停止生成"
-                >
-                  <Square className="h-4 w-4 fill-current" />
-                </button>
-              ) : (
-                <button
-                  type="button"
-                  disabled={!input.trim()}
-                  onClick={() => void sendMessage()}
-                  className="brand-gradient-bg flex h-10 w-10 shrink-0 items-center justify-center rounded-xl text-white shadow-sm shadow-claude-300/50 transition hover:opacity-95 disabled:opacity-35"
-                  title="发送"
-                >
-                  <ArrowUp className="h-4 w-4" />
-                </button>
-              )}
+                  {modelSettings &&
+                    (modelSettings.has_effective_backend ?? modelSettings.has_effective_api_key) && (
+                      <ComposerModelPicker
+                        modelSettings={modelSettings}
+                        modelsData={availableModels}
+                        loading={loadingModels}
+                        switching={switchingModel}
+                        disabled={streaming}
+                        onOpen={() => {
+                          if (
+                            !availableModels ||
+                            availableModels.provider !== (modelSettings.llm_provider || "api")
+                          ) {
+                            void refreshAvailableModels(false);
+                          }
+                        }}
+                        onRefresh={() => void refreshAvailableModels(true)}
+                        onSelectModel={(mid) => void handleQuickSwitchModel(mid)}
+                        onOpenSettings={() => {
+                          setSettingsInitialTab(
+                            modelSettings.llm_provider === "codex_cli" ||
+                              modelSettings.llm_provider === "antigravity_cli"
+                              ? "cli"
+                              : "api"
+                          );
+                          setShowSettings(true);
+                        }}
+                      />
+                    )}
+                </div>
+
+                <div className="flex shrink-0 items-center gap-2">
+                  {modelSettings?.llm_provider !== "codex_cli" &&
+                    modelSettings?.llm_provider !== "antigravity_cli" &&
+                    (modelSettings?.has_effective_backend ?? modelSettings?.has_effective_api_key) && (
+                      <ReasoningEffortSlider
+                        value={reasoningEffort}
+                        disabled={streaming}
+                        onChange={(v) => {
+                          setReasoningEffort(v);
+                          storeEffort(v);
+                        }}
+                      />
+                    )}
+
+                  {streaming ? (
+                    <button
+                      type="button"
+                      onClick={() => abortRef.current?.abort()}
+                      className="flex h-8 w-8 shrink-0 items-center justify-center rounded-xl bg-rose-500 text-white shadow-sm transition hover:bg-rose-600"
+                      title="停止生成"
+                    >
+                      <Square className="h-3.5 w-3.5 fill-current" />
+                    </button>
+                  ) : (
+                    <button
+                      type="button"
+                      disabled={!input.trim()}
+                      onClick={() => void sendMessage()}
+                      className="brand-gradient-bg flex h-8 w-8 shrink-0 items-center justify-center rounded-xl text-white shadow-sm shadow-claude-300/50 transition hover:opacity-95 disabled:opacity-35"
+                      title="发送"
+                    >
+                      <ArrowUp className="h-4 w-4" />
+                    </button>
+                  )}
+                </div>
+              </div>
             </div>
           </div>
         </div>

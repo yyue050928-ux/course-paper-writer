@@ -27,6 +27,7 @@ from course_paper_writer.cli_backend import (
     build_codex_exec_argv,
     parse_agy_models_output,
     parse_antigravity_usage_output,
+    parse_codex_models_payload,
     parse_codex_rate_limits_payload,
     prepare_antigravity_workspace,
 )
@@ -789,5 +790,188 @@ def test_cli_quota_api_desktop_only_and_refresh(tmp_path: Path, project_root: Pa
             assert r2.status_code == 200
             assert r2.json()["cached"] is False
             assert calls == [False, True]
+
+    asyncio.run(_run())
+
+
+def test_parse_codex_models_payload_and_models_api(tmp_path: Path, project_root: Path) -> None:
+    parsed = parse_codex_models_payload(
+        {
+            "data": [
+                {
+                    "id": "hidden-internal",
+                    "model": "hidden-internal",
+                    "displayName": "Hidden",
+                    "hidden": True,
+                    "isDefault": False,
+                },
+                {
+                    "id": "gpt-5.4-mini",
+                    "model": "gpt-5.4-mini",
+                    "displayName": "GPT-5.4 Mini",
+                    "description": "Fast responses",
+                    "hidden": False,
+                    "isDefault": False,
+                },
+                {
+                    "id": "gpt-5.4",
+                    "model": "gpt-5.4",
+                    "displayName": "GPT-5.4",
+                    "description": "Frontier model",
+                    "hidden": False,
+                    "isDefault": True,
+                },
+                {
+                    "id": "gpt-5.4",
+                    "model": "gpt-5.4",
+                    "displayName": "Duplicate",
+                    "hidden": False,
+                    "isDefault": False,
+                },
+            ]
+        }
+    )
+    assert [m.id for m in parsed] == ["gpt-5.4", "gpt-5.4-mini"]
+    assert parsed[0].is_default is True
+    assert parsed[0].label == "GPT-5.4"
+    assert parsed[0].description == "Frontier model"
+
+    async def fake_cli_detector() -> dict[str, CLIProviderStatus]:
+        return {
+            "codex_cli": CLIProviderStatus(
+                provider="codex_cli",
+                display_name="OpenAI Codex CLI",
+                binary_name="codex",
+                installed=True,
+                logged_in=True,
+                ready=True,
+                status_detail="已就绪",
+                models=parsed,
+            ),
+            "antigravity_cli": CLIProviderStatus(
+                provider="antigravity_cli",
+                display_name="Google Antigravity CLI",
+                binary_name="agy",
+                installed=True,
+                logged_in=True,
+                ready=True,
+                status_detail="已就绪",
+                models=[
+                    CLIModelOption(id="gemini-4-neon-high", label="Gemini 4 Neon (High)"),
+                    CLIModelOption(id="claude-sonnet-5-5-medium", label="Claude Sonnet 5.5 (Medium)"),
+                ],
+            ),
+        }
+
+    api_fetch_mode = {"fail": False}
+
+    async def fake_api_models_fetcher(_effective: Settings) -> list[str]:
+        if api_fetch_mode["fail"]:
+            raise RuntimeError("models endpoint disabled")
+        return ["deepseek-chat", "deepseek-reasoner", "text-embedding-3-small", "whisper-1"]
+
+    settings = Settings(
+        project_root=project_root,
+        data_dir=tmp_path / "models_api",
+        desktop_mode=True,
+        sandbox_backend="local",
+    )
+    app = create_app(
+        settings,
+        cli_status_detector=fake_cli_detector,
+        api_models_fetcher=fake_api_models_fetcher,
+    )
+
+    async def _run() -> None:
+        async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://test") as client:
+            auth = await client.post("/api/auth/desktop")
+            hdrs = {"Authorization": f"Bearer {auth.json()['token']}"}
+
+            # 1. Unconfigured API mode -> empty model list
+            m0 = await client.get("/api/models", headers=hdrs)
+            assert m0.status_code == 200
+            assert m0.json()["source"] == "none"
+            assert m0.json()["models"] == []
+
+            # 2. Configure API key -> live /models filtered cleanly (no embedding/whisper)
+            save_api = await client.put(
+                "/api/settings",
+                json={
+                    "llm_provider": "api",
+                    "llm_api_key": "sk-test-models-key",
+                    "llm_base_url": "https://api.deepseek.com/v1",
+                    "llm_model": "deepseek-chat",
+                },
+                headers=hdrs,
+            )
+            assert save_api.status_code == 200
+            m1 = await client.get("/api/models", headers=hdrs)
+            assert m1.status_code == 200
+            body1 = m1.json()
+            assert body1["provider"] == "api"
+            assert body1["source"] == "api"
+            assert [m["id"] for m in body1["models"]] == ["deepseek-chat", "deepseek-reasoner"]
+
+            # Quick-switch API model without overwriting API key
+            sw_api = await client.put(
+                "/api/settings",
+                json={"llm_provider": "api", "llm_model": "deepseek-reasoner"},
+                headers=hdrs,
+            )
+            assert sw_api.status_code == 200
+            assert sw_api.json()["llm_model"] == "deepseek-reasoner"
+            assert sw_api.json()["has_user_api_key"] is True
+
+            # Fallback to curated presets when remote /models fails
+            api_fetch_mode["fail"] = True
+            m_fallback = await client.get("/api/models?refresh=true", headers=hdrs)
+            assert m_fallback.status_code == 200
+            fb_body = m_fallback.json()
+            assert fb_body["source"] == "preset"
+            assert "deepseek-chat" in [m["id"] for m in fb_body["models"]]
+            assert "deepseek-reasoner" in [m["id"] for m in fb_body["models"]]
+
+            # 3. Switch to Codex CLI -> gets codex app-server models
+            await client.put(
+                "/api/settings",
+                json={"llm_provider": "codex_cli", "cli_model": ""},
+                headers=hdrs,
+            )
+            m_codex = await client.get("/api/models", headers=hdrs)
+            assert m_codex.status_code == 200
+            cb = m_codex.json()
+            assert cb["provider"] == "codex_cli"
+            assert cb["source"] == "cli"
+            assert [m["id"] for m in cb["models"]] == ["gpt-5.4", "gpt-5.4-mini"]
+
+            # Quick-switch Codex CLI model and reset back to default
+            sw_codex = await client.put(
+                "/api/settings",
+                json={"llm_provider": "codex_cli", "cli_model": "gpt-5.4-mini"},
+                headers=hdrs,
+            )
+            assert sw_codex.status_code == 200
+            assert sw_codex.json()["cli_model"] == "gpt-5.4-mini"
+
+            reset_codex = await client.put(
+                "/api/settings",
+                json={"llm_provider": "codex_cli", "cli_model": ""},
+                headers=hdrs,
+            )
+            assert reset_codex.status_code == 200
+            assert reset_codex.json()["cli_model"] == ""
+
+            # 4. Switch to Antigravity CLI -> gets agy models
+            await client.put(
+                "/api/settings",
+                json={"llm_provider": "antigravity_cli", "cli_model": "gemini-4-neon-high"},
+                headers=hdrs,
+            )
+            m_agy = await client.get("/api/models", headers=hdrs)
+            assert m_agy.status_code == 200
+            ab = m_agy.json()
+            assert ab["provider"] == "antigravity_cli"
+            assert ab["current_model"] == "gemini-4-neon-high"
+            assert [m["id"] for m in ab["models"]] == ["gemini-4-neon-high", "claude-sonnet-5-5-medium"]
 
     asyncio.run(_run())

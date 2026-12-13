@@ -69,9 +69,16 @@ _ALL_MCP_TOOLS: tuple[str, ...] = (
 class CLIModelOption:
     id: str
     label: str
+    description: str = ""
+    is_default: bool = False
 
-    def to_dict(self) -> dict[str, str]:
-        return {"id": self.id, "label": self.label}
+    def to_dict(self) -> dict[str, Any]:
+        return {
+            "id": self.id,
+            "label": self.label,
+            "description": self.description,
+            "is_default": self.is_default,
+        }
 
 
 @dataclass(slots=True)
@@ -299,6 +306,105 @@ async def _run_probe_cmd(
         return 1, "", str(exc)
 
 
+def parse_codex_models_payload(payload: dict[str, Any]) -> list[CLIModelOption]:
+    """Parse `codex app-server --stdio` `model/list` JSON-RPC result into selectable models."""
+    raw_items = payload.get("data")
+    if not isinstance(raw_items, list):
+        return []
+    options: list[CLIModelOption] = []
+    seen: set[str] = set()
+    for item in raw_items:
+        if not isinstance(item, dict):
+            continue
+        if item.get("hidden") is True:
+            continue
+        model_id = str(item.get("model") or item.get("id") or "").strip()
+        if not model_id or model_id in seen:
+            continue
+        seen.add(model_id)
+        label = str(item.get("displayName") or model_id).strip() or model_id
+        desc = str(item.get("description") or "").strip()
+        is_default = bool(item.get("isDefault"))
+        options.append(
+            CLIModelOption(
+                id=model_id,
+                label=label,
+                description=desc,
+                is_default=is_default,
+            )
+        )
+    options.sort(key=lambda m: (0 if m.is_default else 1))
+    return options
+
+
+async def fetch_codex_models(cmd_prefix: list[str] | None = None) -> list[CLIModelOption]:
+    """Query available models from official Codex CLI via ephemeral `codex app-server --stdio` JSON-RPC."""
+    prefix = cmd_prefix
+    if not prefix:
+        found = resolve_codex_command()
+        if not found:
+            return []
+        prefix, _ = found
+
+    proc: asyncio.subprocess.Process | None = None
+    try:
+        proc = await asyncio.create_subprocess_exec(
+            *prefix,
+            "app-server",
+            "--stdio",
+            stdin=asyncio.subprocess.PIPE,
+            stdout=asyncio.subprocess.PIPE,
+            stderr=asyncio.subprocess.PIPE,
+            **_subprocess_creation_kwargs(),
+        )
+        assert proc.stdin is not None and proc.stdout is not None
+        messages = [
+            {
+                "jsonrpc": "2.0",
+                "id": 1,
+                "method": "initialize",
+                "params": {"clientInfo": {"name": "course-paper-writer", "version": __version__}},
+            },
+            {"jsonrpc": "2.0", "method": "initialized"},
+            {"jsonrpc": "2.0", "id": 2, "method": "model/list", "params": {}},
+        ]
+        for msg in messages:
+            proc.stdin.write((json.dumps(msg, ensure_ascii=False) + "\n").encode("utf-8"))
+        await proc.stdin.drain()
+
+        deadline = time.monotonic() + 8.0
+        while True:
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                return []
+            raw_line = await asyncio.wait_for(proc.stdout.readline(), timeout=remaining)
+            if not raw_line:
+                return []
+            line_str = raw_line.decode("utf-8", errors="replace").strip()
+            if not line_str or not line_str.startswith("{"):
+                continue
+            try:
+                obj = json.loads(line_str)
+            except json.JSONDecodeError:
+                continue
+            if not isinstance(obj, dict) or obj.get("id") != 2:
+                continue
+            if "error" in obj:
+                return []
+            result = obj.get("result")
+            return parse_codex_models_payload(result if isinstance(result, dict) else {})
+    except Exception:
+        return []
+    finally:
+        if proc is not None:
+            if proc.stdin is not None:
+                try:
+                    proc.stdin.close()
+                except Exception:
+                    pass
+            await _terminate_process_tree(proc)
+
+
 async def detect_codex_status() -> CLIProviderStatus:
     """Detect official OpenAI Codex CLI installation & login status without touching any auth files."""
     status = CLIProviderStatus(
@@ -332,6 +438,7 @@ async def detect_codex_status() -> CLIProviderStatus:
         status.ready = True
         first_line = login_text.splitlines()[0].strip()
         status.status_detail = f"已就绪（{first_line}）"
+        status.models = await fetch_codex_models(prefix)
     elif v_rc != 0:
         status.status_detail = f"检测到 codex 但运行异常：{version_line or '未知错误'}"
     else:

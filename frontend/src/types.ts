@@ -64,6 +64,19 @@ export type LLMProviderType = "api" | "codex_cli" | "antigravity_cli";
 export interface CLIModelOption {
   id: string;
   label: string;
+  description?: string;
+  is_default?: boolean;
+}
+
+export interface AvailableModelsResponse {
+  provider: LLMProviderType;
+  provider_label: string;
+  current_model: string;
+  source: "cli" | "api" | "preset" | "none";
+  allow_custom: boolean;
+  cached: boolean;
+  models: CLIModelOption[];
+  note: string;
 }
 
 export interface CLIProviderStatus {

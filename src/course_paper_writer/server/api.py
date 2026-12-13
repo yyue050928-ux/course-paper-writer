@@ -3,13 +3,16 @@
 from __future__ import annotations
 
 import asyncio
+import hashlib
 import json
 import re
 import shutil
+import time
 from collections.abc import AsyncIterator
 from dataclasses import replace
 from pathlib import Path
 from typing import Any, Literal
+from urllib.parse import urlparse
 
 from fastapi import Depends, FastAPI, File, Header, HTTPException, Query, UploadFile, status
 from fastapi.middleware.cors import CORSMiddleware
@@ -41,6 +44,67 @@ from course_paper_writer.state import CitationStyle, DisciplineType, SQLiteSessi
 
 MAX_UPLOAD_BYTES = 15 * 1024 * 1024  # 15 MB per file
 _SAFE_FILENAME_RE = re.compile(r"[^a-zA-Z0-9._\u4e00-\u9fa5-]")
+
+_API_PROVIDER_PRESETS: tuple[tuple[str, str, tuple[str, ...]], ...] = (
+    ("api.deepseek.com", "DeepSeek API", ("deepseek-chat", "deepseek-reasoner")),
+    ("dashscope.aliyuncs.com", "通义千问 Qwen", ("qwen-plus", "qwen-max", "qwen-turbo", "qwq-plus")),
+    ("api.moonshot.cn", "Kimi API", ("moonshot-v1-32k", "moonshot-v1-128k", "kimi-k2-0711-preview")),
+    ("open.bigmodel.cn", "智谱 GLM", ("glm-4-plus", "glm-4-air", "glm-4.5")),
+    (
+        "api.siliconflow.cn",
+        "硅基流动",
+        ("deepseek-ai/DeepSeek-V3", "deepseek-ai/DeepSeek-R1", "Qwen/Qwen2.5-72B-Instruct"),
+    ),
+    ("api.openai.com", "OpenAI API", ("gpt-4o", "gpt-4o-mini", "o3-mini", "gpt-5.4")),
+)
+
+_NON_CHAT_MODEL_TOKENS: tuple[str, ...] = (
+    "embedding",
+    "whisper",
+    "tts-",
+    "dall-e",
+    "moderation",
+    "rerank",
+    "bge-",
+    "davinci",
+    "babbage",
+    "realtime",
+    "transcribe",
+    "sora",
+)
+
+
+def _resolve_api_provider_info(base_url: str) -> tuple[str, list[str]]:
+    url_clean = (base_url or "").strip()
+    host = (urlparse(url_clean).netloc or "").lower()
+    for match_host, label, defaults in _API_PROVIDER_PRESETS:
+        if match_host in host:
+            return label, list(defaults)
+    if host:
+        return f"API · {host}", []
+    return "API Key 模式", []
+
+
+def _normalize_api_model_ids(raw_ids: list[str], current_model: str) -> list[str]:
+    deduped: list[str] = []
+    seen: set[str] = set()
+    for raw in raw_ids:
+        mid = str(raw or "").strip()
+        if not mid or mid in seen:
+            continue
+        seen.add(mid)
+        deduped.append(mid)
+
+    filtered = [
+        mid
+        for mid in deduped
+        if not any(tok in mid.lower() for tok in _NON_CHAT_MODEL_TOKENS)
+    ]
+    result = filtered if filtered else deduped
+    cur = (current_model or "").strip()
+    if cur and cur not in result:
+        result.insert(0, cur)
+    return result[:120]
 
 
 class RegisterBody(BaseModel):
@@ -167,6 +231,7 @@ def create_app(
     cli_runner_factory: Any | None = None,
     cli_status_detector: Any | None = None,
     cli_quota_fetcher: Any | None = None,
+    api_models_fetcher: Any | None = None,
 ) -> FastAPI:
     cfg = settings or Settings.from_env()
     cfg.ensure_dirs()
@@ -175,6 +240,8 @@ def create_app(
     session_store = SQLiteSessionStore(cfg.db_path)
     approvals = ApprovalRegistry()
     session_policies: dict[str, ApprovalPolicy] = {}
+    api_models_cache: dict[str, tuple[float, list[dict[str, Any]], str, str]] = {}
+    cli_models_cache: dict[str, tuple[float, list[dict[str, Any]], str]] = {}
 
     def get_policy(session_id: str) -> ApprovalPolicy:
         if session_id not in session_policies:
@@ -233,7 +300,7 @@ def create_app(
             raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="账号不存在或已失效。")
         return user
 
-    app = FastAPI(title="Course Paper Writer API", version="0.4.2")
+    app = FastAPI(title="Course Paper Writer API", version="0.4.3")
     app.add_middleware(
         CORSMiddleware,
         allow_origins=list(cfg.cors_origins),
@@ -378,6 +445,183 @@ def create_app(
                 k: (v.to_dict() if hasattr(v, "to_dict") else v)
                 for k, v in quotas.items()
             },
+        }
+
+    @app.get("/api/models")
+    async def list_available_models(
+        refresh: bool = Query(default=False),
+        user: UserRecord = Depends(get_current_user),
+    ) -> dict[str, Any]:
+        effective, _ = resolve_user_cfg(user)
+        provider = effective.llm_provider if cfg.desktop_mode else "api"
+
+        if provider in CLI_PROVIDER_IDS:
+            provider_label = (
+                "OpenAI Codex CLI" if provider == "codex_cli" else "Google Antigravity CLI"
+            )
+            cached_entry = cli_models_cache.get(provider)
+            now_mono = time.monotonic()
+            if (
+                not refresh
+                and cli_status_detector is None
+                and cached_entry is not None
+                and (now_mono - cached_entry[0]) < 60.0
+            ):
+                models_list, note = cached_entry[1], cached_entry[2]
+                return {
+                    "provider": provider,
+                    "provider_label": provider_label,
+                    "current_model": effective.cli_model,
+                    "source": "cli",
+                    "allow_custom": True,
+                    "cached": True,
+                    "models": models_list,
+                    "note": note,
+                }
+
+            if cli_status_detector is not None:
+                all_st = await cli_status_detector()
+                st_raw = all_st.get(provider)
+                st = st_raw.to_dict() if hasattr(st_raw, "to_dict") else (st_raw or {})
+            else:
+                st_obj = (
+                    await detect_codex_status()
+                    if provider == "codex_cli"
+                    else await detect_antigravity_status()
+                )
+                st = st_obj.to_dict()
+
+            raw_models = st.get("models") or []
+            models_list = [
+                {
+                    "id": str(m.get("id", "")).strip(),
+                    "label": str(m.get("label") or m.get("id") or "").strip(),
+                    "description": str(m.get("description") or "").strip(),
+                    "is_default": bool(m.get("is_default", False)),
+                }
+                for m in raw_models
+                if isinstance(m, dict) and str(m.get("id", "")).strip()
+            ]
+            note = ""
+            if not models_list:
+                note = (
+                    st.get("status_detail")
+                    if not st.get("ready")
+                    else "沿用 CLI 默认模型，或手动输入模型名切换"
+                ) or ""
+            if cli_status_detector is None:
+                cli_models_cache[provider] = (now_mono, models_list, note)
+            return {
+                "provider": provider,
+                "provider_label": provider_label,
+                "current_model": effective.cli_model,
+                "source": "cli",
+                "allow_custom": True,
+                "cached": False,
+                "models": models_list,
+                "note": note,
+            }
+
+        provider_label, preset_models = _resolve_api_provider_info(effective.llm_base_url)
+        if not effective.llm_api_key:
+            return {
+                "provider": "api",
+                "provider_label": provider_label,
+                "current_model": effective.llm_model,
+                "source": "none",
+                "allow_custom": True,
+                "cached": False,
+                "models": [],
+                "note": "尚未配置 API Key",
+            }
+
+        key_hash = hashlib.sha256(effective.llm_api_key.encode("utf-8")).hexdigest()[:16]
+        cache_key = f"{effective.llm_base_url.strip()}|{key_hash}"
+        now_mono = time.monotonic()
+        cached_api = api_models_cache.get(cache_key)
+        if (
+            not refresh
+            and api_models_fetcher is None
+            and cached_api is not None
+            and (now_mono - cached_api[0]) < 120.0
+        ):
+            models_list, source, note = cached_api[1], cached_api[2], cached_api[3]
+            if effective.llm_model and not any(m["id"] == effective.llm_model for m in models_list):
+                models_list = [
+                    {"id": effective.llm_model, "label": effective.llm_model, "description": "", "is_default": False},
+                    *models_list,
+                ]
+            return {
+                "provider": "api",
+                "provider_label": provider_label,
+                "current_model": effective.llm_model,
+                "source": source,
+                "allow_custom": True,
+                "cached": True,
+                "models": models_list,
+                "note": note,
+            }
+
+        fetched_ids: list[str] = []
+        fetch_error = ""
+        try:
+            if api_models_fetcher is not None:
+                fetched_ids = list(await api_models_fetcher(effective))
+            else:
+                import httpx
+                from openai import AsyncOpenAI
+
+                url_lower = effective.llm_base_url.lower()
+                is_local = "://127.0.0.1" in url_lower or "://localhost" in url_lower
+                http_client = httpx.AsyncClient(trust_env=False, timeout=10.0) if is_local else None
+                client = AsyncOpenAI(
+                    api_key=effective.llm_api_key,
+                    base_url=effective.llm_base_url,
+                    timeout=10.0,
+                    http_client=http_client,
+                )
+                try:
+                    page = await client.models.list()
+                    fetched_ids = [str(getattr(item, "id", "") or "").strip() for item in (page.data or [])]
+                finally:
+                    if http_client is not None:
+                        await http_client.aclose()
+        except Exception as exc:
+            fetch_error = str(exc)[:140]
+
+        if fetched_ids:
+            normalized = _normalize_api_model_ids(fetched_ids, effective.llm_model)
+            models_list = [
+                {"id": mid, "label": mid, "description": "", "is_default": False}
+                for mid in normalized
+            ]
+            source = "api"
+            note = ""
+        else:
+            fallback_ids = _normalize_api_model_ids(preset_models, effective.llm_model)
+            models_list = [
+                {"id": mid, "label": mid, "description": "", "is_default": False}
+                for mid in fallback_ids
+            ]
+            source = "preset"
+            note = (
+                "未能从当前接口拉取模型列表，已展示常用预设（可直接输入任意模型名切换）"
+                if fetch_error
+                else "当前接口未返回模型列表，可直接输入模型名切换"
+            )
+
+        if api_models_fetcher is None:
+            api_models_cache[cache_key] = (now_mono, models_list, source, note)
+
+        return {
+            "provider": "api",
+            "provider_label": provider_label,
+            "current_model": effective.llm_model,
+            "source": source,
+            "allow_custom": True,
+            "cached": False,
+            "models": models_list,
+            "note": note,
         }
 
     @app.get("/api/settings")

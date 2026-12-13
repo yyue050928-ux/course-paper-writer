@@ -2,6 +2,7 @@ import type {
   ApprovalMode,
   ArtifactItem,
   AuthUser,
+  AvailableModelsResponse,
   CitationStyleType,
   CLIQuotaResponse,
   CLIStatusResponse,
@@ -81,6 +82,9 @@ export const api = {
   me: () => apiFetch<{ user: AuthUser }>("/api/auth/me"),
 
   getSettings: () => apiFetch<ModelSettingsInfo>("/api/settings"),
+
+  getModels: (refresh = false) =>
+    apiFetch<AvailableModelsResponse>(`/api/models${refresh ? "?refresh=true" : ""}`),
 
   getCliStatus: () => apiFetch<CLIStatusResponse>("/api/cli/status"),
 

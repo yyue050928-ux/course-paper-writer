@@ -654,9 +654,7 @@ export function SettingsModal({
                 <label className="mb-1 block text-xs font-medium text-stone-700">
                   指定模型（选填，留空则沿用官方 CLI 默认模型）
                 </label>
-                {cliProvider === "antigravity_cli" &&
-                selectedCliStatus &&
-                selectedCliStatus.models.length > 0 ? (
+                {selectedCliStatus && selectedCliStatus.models.length > 0 ? (
                   <select
                     value={cliModel}
                     onChange={(e) => {
@@ -665,10 +663,16 @@ export function SettingsModal({
                     }}
                     className="w-full rounded-xl border border-claude-200/80 bg-white px-3 py-2 text-xs text-stone-800 outline-none focus:border-claude-400 focus:ring-2 focus:ring-claude-200/60"
                   >
-                    <option value="">默认（沿用 agy 当前模型）</option>
+                    <option value="">
+                      默认（沿用 {cliProvider === "codex_cli" ? "codex" : "agy"} 当前模型）
+                    </option>
+                    {cliModel &&
+                      !selectedCliStatus.models.some((m) => m.id === cliModel) && (
+                        <option value={cliModel}>{cliModel} (自定义)</option>
+                      )}
                     {selectedCliStatus.models.map((m) => (
                       <option key={m.id} value={m.id}>
-                        {m.label} ({m.id})
+                        {m.label !== m.id ? `${m.label} (${m.id})` : m.id}
                       </option>
                     ))}
                   </select>
