@@ -15,6 +15,7 @@ import {
 } from "lucide-react";
 import type {
   AuthUser,
+  AvailableModelsResponse,
   CLIQuotaInfo,
   ModelSettingsInfo,
   ScenarioType,
@@ -33,6 +34,7 @@ interface Props {
   user: AuthUser;
   desktopMode?: boolean;
   modelSettings?: ModelSettingsInfo | null;
+  availableModels?: AvailableModelsResponse | null;
   cliQuotas?: Record<CLITarget, CLIQuotaInfo> | null;
   loadingCliQuotas?: boolean;
   onRefreshCliQuotas?: (forceRefresh?: boolean) => void;
@@ -66,6 +68,7 @@ export function Sidebar({
   user,
   desktopMode,
   modelSettings,
+  availableModels,
   cliQuotas,
   loadingCliQuotas,
   onRefreshCliQuotas,
@@ -329,32 +332,45 @@ export function Sidebar({
         {onOpenSettings && (() => {
           const isCliMode =
             modelSettings?.llm_provider === "codex_cli" ||
-            modelSettings?.llm_provider === "antigravity_cli";
+            modelSettings?.llm_provider === "antigravity_cli" ||
+            modelSettings?.llm_provider === "doubao_cli";
           const backendReady = Boolean(
             modelSettings?.has_effective_backend ?? modelSettings?.has_effective_api_key
           );
+          const cliModelDisplay = (() => {
+            const raw = (modelSettings?.cli_model || "").trim();
+            if (!raw) return "";
+            if (availableModels && availableModels.provider === modelSettings?.llm_provider) {
+              const matched = availableModels.models.find((m) => m.id === raw);
+              if (matched?.label) return matched.label;
+            }
+            return raw;
+          })();
           const providerLabel =
             modelSettings?.llm_provider === "codex_cli"
-              ? `Codex CLI${modelSettings.cli_model ? ` · ${modelSettings.cli_model}` : ""}`
+              ? `Codex CLI${cliModelDisplay ? ` · ${cliModelDisplay}` : ""}`
               : modelSettings?.llm_provider === "antigravity_cli"
-                ? `Antigravity CLI${modelSettings.cli_model ? ` · ${modelSettings.cli_model}` : ""}`
-                : backendReady
-                  ? modelSettings?.llm_model || "已配置 API"
-                  : desktopMode
-                    ? "配置 API 或本地 CLI"
-                    : "配置模型与 API Key";
+                ? `Antigravity CLI${cliModelDisplay ? ` · ${cliModelDisplay}` : ""}`
+                : modelSettings?.llm_provider === "doubao_cli"
+                  ? `豆包 CLI${cliModelDisplay ? ` · ${cliModelDisplay}` : ""}`
+                  : backendReady
+                    ? modelSettings?.llm_model || "已配置 API"
+                    : desktopMode
+                      ? "配置 API 或本地 CLI"
+                      : "配置模型与 API Key";
           const activeCliKey: CLITarget | null =
             modelSettings?.llm_provider === "codex_cli" ||
-            modelSettings?.llm_provider === "antigravity_cli"
+            modelSettings?.llm_provider === "antigravity_cli" ||
+            modelSettings?.llm_provider === "doubao_cli"
               ? modelSettings.llm_provider
               : null;
           const activeQuota = activeCliKey ? cliQuotas?.[activeCliKey] : null;
           const otherCliKey: CLITarget | null =
-            activeCliKey === "codex_cli"
-              ? "antigravity_cli"
-              : activeCliKey === "antigravity_cli"
-                ? "codex_cli"
-                : null;
+            activeCliKey
+              ? (["codex_cli", "antigravity_cli", "doubao_cli"] as const).find(
+                  (k) => k !== activeCliKey && Boolean(cliQuotas?.[k]?.available && cliQuotas[k].summary)
+                ) || null
+              : null;
           const otherQuota = otherCliKey ? cliQuotas?.[otherCliKey] : null;
           const previewItems: Array<{ id: string; label: string; remaining: number }> = [];
           if (activeQuota?.available) {
@@ -481,7 +497,13 @@ export function Sidebar({
                           })}
                           {otherQuota?.available && otherQuota.summary && (
                             <div className="truncate border-t border-stone-200/60 pt-1 text-[9.5px] text-stone-400">
-                              另一 CLI（{otherCliKey === "codex_cli" ? "Codex" : "Antigravity"}）：
+                              另一 CLI（
+                              {otherCliKey === "codex_cli"
+                                ? "Codex"
+                                : otherCliKey === "doubao_cli"
+                                  ? "豆包"
+                                  : "Antigravity"}
+                              ）：
                               {otherQuota.summary}
                             </div>
                           )}

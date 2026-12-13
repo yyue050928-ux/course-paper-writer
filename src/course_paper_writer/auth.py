@@ -46,7 +46,7 @@ class UserRecord:
 
 @dataclass(slots=True)
 class UserModelSettings:
-    llm_provider: str = "api"  # api | codex_cli | antigravity_cli
+    llm_provider: str = "api"  # api | codex_cli | antigravity_cli | doubao_cli
     cli_model: str = ""
     llm_api_key: str = ""
     llm_base_url: str = ""
@@ -310,7 +310,7 @@ class AuthStore:
             final_web_key = existing.web_search_api_key
 
         final_provider = llm_provider.strip() if llm_provider is not None else existing.llm_provider
-        if final_provider not in {"api", "codex_cli", "antigravity_cli"}:
+        if final_provider not in {"api", "codex_cli", "antigravity_cli", "doubao_cli"}:
             final_provider = "api"
         final_cli_model = cli_model.strip() if cli_model is not None else existing.cli_model
         final_base_url = llm_base_url.strip() if llm_base_url is not None else existing.llm_base_url

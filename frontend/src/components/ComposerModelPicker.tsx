@@ -41,7 +41,10 @@ export function ComposerModelPicker({
   const searchInputRef = useRef<HTMLInputElement | null>(null);
 
   const provider = modelSettings.llm_provider || "api";
-  const isCli = provider === "codex_cli" || provider === "antigravity_cli";
+  const isCli =
+    provider === "codex_cli" ||
+    provider === "antigravity_cli" ||
+    provider === "doubao_cli";
   const currentModel = isCli ? (modelSettings.cli_model || "").trim() : (modelSettings.llm_model || "").trim();
 
   const models = useMemo(() => {
@@ -67,7 +70,9 @@ export function ComposerModelPicker({
       if (defaultCliOption) {
         return defaultCliOption.label;
       }
-      return provider === "codex_cli" ? "Codex 默认模型" : "Antigravity 默认模型";
+      if (provider === "codex_cli") return "Codex 默认模型";
+      if (provider === "doubao_cli") return "豆包默认模型";
+      return "Antigravity 默认模型";
     }
     return activeOption?.label || currentModel || "选择模型";
   }, [activeOption, currentModel, defaultCliOption, isCli, provider]);
@@ -78,6 +83,7 @@ export function ComposerModelPicker({
     }
     if (provider === "codex_cli") return "OpenAI Codex CLI";
     if (provider === "antigravity_cli") return "Google Antigravity CLI";
+    if (provider === "doubao_cli") return "豆包 CLI";
     return "API Key 模式";
   }, [modelsData, provider]);
 

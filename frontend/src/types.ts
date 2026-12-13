@@ -59,7 +59,7 @@ export interface AuthUser {
   created_at: string;
 }
 
-export type LLMProviderType = "api" | "codex_cli" | "antigravity_cli";
+export type LLMProviderType = "api" | "codex_cli" | "antigravity_cli" | "doubao_cli";
 
 export interface CLIModelOption {
   id: string;

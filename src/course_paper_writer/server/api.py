@@ -36,6 +36,7 @@ from course_paper_writer.cli_backend import (
     detect_all_cli_providers,
     detect_antigravity_status,
     detect_codex_status,
+    detect_doubao_status,
     fetch_all_cli_quotas,
 )
 from course_paper_writer.config import Settings
@@ -160,7 +161,7 @@ class ModeBody(BaseModel):
 
 
 class ModelSettingsBody(BaseModel):
-    llm_provider: Literal["api", "codex_cli", "antigravity_cli"] | None = None
+    llm_provider: Literal["api", "codex_cli", "antigravity_cli", "doubao_cli"] | None = None
     cli_model: str | None = Field(default=None, max_length=128)
     llm_api_key: str | None = Field(default=None, max_length=512)
     clear_llm_api_key: bool = False
@@ -174,7 +175,7 @@ class ModelSettingsBody(BaseModel):
 
 
 class TestConnectionBody(BaseModel):
-    llm_provider: Literal["api", "codex_cli", "antigravity_cli"] | None = None
+    llm_provider: Literal["api", "codex_cli", "antigravity_cli", "doubao_cli"] | None = None
     cli_model: str | None = Field(default=None, max_length=128)
     llm_api_key: str | None = Field(default=None, max_length=512)
     llm_base_url: str | None = Field(default=None, max_length=512)
@@ -197,7 +198,11 @@ def _list_session_artifacts(settings: Settings, session_id: str) -> list[dict[st
         if not root.is_dir():
             continue
         for p in sorted(root.iterdir()):
-            if not p.is_file() or p.name.startswith(("_run_", ".")) or p.name == "cpw_plot_style.py":
+            if (
+                not p.is_file()
+                or p.name.startswith(("_run_", "_tool_", "."))
+                or p.name in {"cpw_plot_style.py", "AGENTS.md", "cpw_tool.cmd", "cpw_tool.sh"}
+            ):
                 continue
             items.append(
                 {
@@ -253,7 +258,7 @@ def create_app(
         if not (cfg.allow_user_api_keys or cfg.desktop_mode):
             return cfg, UserModelSettings()
         resolved_provider = (u_cfg.llm_provider or cfg.llm_provider or "api") if cfg.desktop_mode else "api"
-        if resolved_provider not in {"api", "codex_cli", "antigravity_cli"}:
+        if resolved_provider not in {"api", "codex_cli", "antigravity_cli", "doubao_cli"}:
             resolved_provider = "api"
         effective = replace(
             cfg,
@@ -300,7 +305,7 @@ def create_app(
             raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="账号不存在或已失效。")
         return user
 
-    app = FastAPI(title="Course Paper Writer API", version="0.4.4")
+    app = FastAPI(title="Course Paper Writer API", version="0.4.5")
     app.add_middleware(
         CORSMiddleware,
         allow_origins=list(cfg.cors_origins),
@@ -456,9 +461,12 @@ def create_app(
         provider = effective.llm_provider if cfg.desktop_mode else "api"
 
         if provider in CLI_PROVIDER_IDS:
-            provider_label = (
-                "OpenAI Codex CLI" if provider == "codex_cli" else "Google Antigravity CLI"
-            )
+            provider_labels = {
+                "codex_cli": "OpenAI Codex CLI",
+                "antigravity_cli": "Google Antigravity CLI",
+                "doubao_cli": "豆包 CLI",
+            }
+            provider_label = provider_labels.get(provider, provider)
             cached_entry = cli_models_cache.get(provider)
             now_mono = time.monotonic()
             if (
@@ -484,11 +492,12 @@ def create_app(
                 st_raw = all_st.get(provider)
                 st = st_raw.to_dict() if hasattr(st_raw, "to_dict") else (st_raw or {})
             else:
-                st_obj = (
-                    await detect_codex_status()
-                    if provider == "codex_cli"
-                    else await detect_antigravity_status()
-                )
+                if provider == "codex_cli":
+                    st_obj = await detect_codex_status()
+                elif provider == "doubao_cli":
+                    st_obj = await detect_doubao_status()
+                else:
+                    st_obj = await detect_antigravity_status()
                 st = st_obj.to_dict()
 
             raw_models = st.get("models") or []
@@ -683,11 +692,12 @@ def create_app(
                 st_raw = all_st.get(target_provider)
                 st = st_raw.to_dict() if hasattr(st_raw, "to_dict") else (st_raw or {})
             else:
-                st_obj = (
-                    await detect_codex_status()
-                    if target_provider == "codex_cli"
-                    else await detect_antigravity_status()
-                )
+                if target_provider == "codex_cli":
+                    st_obj = await detect_codex_status()
+                elif target_provider == "doubao_cli":
+                    st_obj = await detect_doubao_status()
+                else:
+                    st_obj = await detect_antigravity_status()
                 st = st_obj.to_dict()
 
             if not st.get("installed"):
@@ -696,13 +706,16 @@ def create_app(
                 return {"ok": False, "message": st.get("status_detail") or "CLI 尚未登录，请先在终端完成官方登录。"}
             requested_model = (body.cli_model if body.cli_model is not None else effective.cli_model).strip()
             avail_models = st.get("models") or []
-            if target_provider == "antigravity_cli" and requested_model and avail_models:
+            if target_provider in {"antigravity_cli", "doubao_cli"} and requested_model and avail_models:
                 valid_ids = {m["id"] for m in avail_models if isinstance(m, dict) and m.get("id")}
-                if valid_ids and requested_model not in valid_ids:
+                valid_labels = {m["label"] for m in avail_models if isinstance(m, dict) and m.get("label")}
+                allowed_vals = valid_ids | (valid_labels if target_provider == "doubao_cli" else set())
+                if allowed_vals and requested_model not in allowed_vals:
                     sample = ", ".join(sorted(valid_ids)[:5])
+                    cli_name = "豆包 CLI" if target_provider == "doubao_cli" else "Antigravity"
                     return {
                         "ok": False,
-                        "message": f"模型 `{requested_model}` 不在当前 Antigravity 账号可用列表中（示例：{sample}）。",
+                        "message": f"模型 `{requested_model}` 不在当前 {cli_name} 账号可用列表中（示例：{sample}）。",
                     }
             ver = f"（{st.get('version')}）" if st.get("version") else ""
             model_note = f"，指定模型 `{requested_model}`" if requested_model else "，使用 CLI 默认模型"

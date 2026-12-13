@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import sys
 from dataclasses import replace
 from datetime import datetime, timezone
 from pathlib import Path
@@ -975,3 +976,217 @@ def test_parse_codex_models_payload_and_models_api(tmp_path: Path, project_root:
             assert [m["id"] for m in ab["models"]] == ["gemini-4-neon-high", "claude-sonnet-5-5-medium"]
 
     asyncio.run(_run())
+
+
+def test_doubao_cli_parser_builder_and_single_shot_bridge(tmp_path: Path) -> None:
+    from course_paper_writer.cli_backend import (
+        DoubaoEventParser,
+        build_doubao_exec_argv,
+        parse_doubao_models_output,
+        prepare_doubao_workspace,
+    )
+    from course_paper_writer.mcp_bridge import run_mcp_bridge
+
+    # 1. Model list parser handles mixed log lines + default-first sorting
+    raw_models = "\n".join(
+        [
+            '[cli-chat] {"level":"info","eventName":"cli_task_started"}',
+            json.dumps(
+                {
+                    "type": "result",
+                    "subtype": "success",
+                    "is_error": False,
+                    "result": {
+                        "type": "model_list",
+                        "models": [
+                            {"id": "5", "name": "Doubao 2.1 Pro", "is_default": False, "efforts": ["low", "medium", "high"]},
+                            {"id": "person-deepseek-v4-1-flash", "name": "DeepSeek V4.1 Flash", "is_default": True, "efforts": ["low", "high", "max"]},
+                        ],
+                    },
+                },
+                ensure_ascii=False,
+            ),
+        ]
+    )
+    parsed_models = parse_doubao_models_output(raw_models)
+    assert [m.id for m in parsed_models] == ["person-deepseek-v4-1-flash", "5"]
+    assert parsed_models[0].is_default is True
+    assert parsed_models[0].label == "DeepSeek V4.1 Flash"
+    assert "low / high / max" in parsed_models[0].description
+
+    # 2. Workspace preparation writes non-secret wrapper + AGENTS.md; secrets stay in env only
+    project_root = Path(__file__).resolve().parents[1]
+    settings = Settings(
+        project_root=project_root,
+        data_dir=tmp_path / "db_data",
+        desktop_mode=True,
+        llm_provider="doubao_cli",
+        cli_model="5",
+        web_search_provider="tavily",
+        web_search_api_key="tvly-super-secret",
+        sandbox_backend="local",
+    )
+    workspace, extra_env = prepare_doubao_workspace(
+        settings=settings,
+        session_id="sess_db_1",
+        approval_mode="strict",
+    )
+    assert (workspace / "AGENTS.md").is_file()
+    agents_text = (workspace / "AGENTS.md").read_text(encoding="utf-8")
+    assert "tvly-super-secret" not in agents_text
+    assert extra_env["CPW_MCP_WEB_SEARCH_API_KEY"] == "tvly-super-secret"
+    wrapper_name = "cpw_tool.cmd" if sys.platform == "win32" else "cpw_tool.sh"
+    wrapper_text = (workspace / wrapper_name).read_text(encoding="utf-8")
+    assert "--read-only" in wrapper_text
+    assert "tvly-super-secret" not in wrapper_text
+
+    # 3. Argv builder maps model, effort clamp, resume & permission mode cleanly
+    argv = build_doubao_exec_argv(
+        cmd_prefix=["node", "/opt/doubao/run.cjs"],
+        settings=settings,
+        workspace=workspace,
+        approval_mode="auto",
+        reasoning_effort="xhigh",
+        resume_session_id="3846001",
+    )
+    assert argv[:4] == ["node", "/opt/doubao/run.cjs", "-C", str(workspace)]
+    assert "--resume" in argv and "3846001" in argv
+    assert "--model" in argv and "5" in argv
+    assert "--effort" in argv and "high" in argv
+    assert "--permission-mode" in argv and "always_allow" in argv
+    assert argv[-4:] == ["-p", "-", "--output-format", "stream-json"]
+
+    # 4. Stream-JSON parser normalizes cpw_tool Bash calls + extracts generated files & deltas
+    async def _run_parser() -> None:
+        parser = DoubaoEventParser()
+        tokens: list[str] = []
+        started: list[tuple[str, dict[str, Any]]] = []
+        ended: list[tuple[str, dict[str, Any]]] = []
+
+        async def _on_tok(t: str) -> None:
+            tokens.append(t)
+
+        async def _on_start(name: str, args: dict[str, Any]) -> None:
+            started.append((name, args))
+
+        async def _on_end(name: str, res: dict[str, Any]) -> None:
+            ended.append((name, res))
+
+        events = [
+            json.dumps({"type": "system", "subtype": "init", "session_id": "db_sess_99"}),
+            json.dumps(
+                {
+                    "type": "assistant",
+                    "session_id": "db_sess_99",
+                    "message": {
+                        "role": "assistant",
+                        "content": [
+                            {
+                                "type": "tool_use",
+                                "id": "tu_1",
+                                "name": "Bash",
+                                "input": {
+                                    "command": '.\\cpw_tool.cmd --call-tool document_exporter --args-json \'{"format": "docx"}\''
+                                },
+                            }
+                        ],
+                    },
+                }
+            ),
+            json.dumps(
+                {
+                    "type": "user",
+                    "session_id": "db_sess_99",
+                    "message": {
+                        "role": "user",
+                        "content": [
+                            {
+                                "type": "tool_result",
+                                "tool_use_id": "tu_1",
+                                "is_error": False,
+                                "content": [
+                                    {
+                                        "type": "text",
+                                        "text": 'Command \'...\' exited with code 0. stdout: {"ok": true, "output_path": "exports/paper.docx"}',
+                                    }
+                                ],
+                            }
+                        ],
+                    },
+                }
+            ),
+            json.dumps(
+                {
+                    "type": "stream_event",
+                    "session_id": "db_sess_99",
+                    "event": {"type": "content_block_delta", "index": 0, "delta": {"type": "text_delta", "text": "已完成导出"}},
+                }
+            ),
+            json.dumps(
+                {
+                    "type": "result",
+                    "subtype": "success",
+                    "is_error": False,
+                    "session_id": "db_sess_99",
+                    "result": {"type": "text", "content": "已完成导出"},
+                }
+            ),
+        ]
+        for line in events:
+            await parser.feed_line(line, on_token=_on_tok, on_tool_start=_on_start, on_tool_end=_on_end)
+
+        assert parser.session_id == "db_sess_99"
+        assert "".join(tokens) == "已完成导出"
+        assert started == [("document_exporter", {"format": "docx"})]
+        assert ended[0][0] == "document_exporter"
+        assert ended[0][1]["ok"] is True
+        assert parser.generated_files == ["exports/paper.docx"]
+
+    asyncio.run(_run_parser())
+
+    # 5. Single-shot mcp_bridge --call-tool updates ledger & enforces --read-only gate
+    rc_ok = run_mcp_bridge(
+        [
+            "--session-id",
+            "sess_db_1",
+            "--data-dir",
+            str(settings.data_dir),
+            "--project-root",
+            str(project_root),
+            "--call-tool",
+            "update_session_state",
+            "--args-json",
+            json.dumps({"project_meta": {"title": "豆包 CLI 论文测试"}}, ensure_ascii=False),
+            "--read-only",
+        ]
+    )
+    assert rc_ok == 0
+    store = SQLiteSessionStore(settings.db_path)
+    loaded = store.load_state("sess_db_1")
+    assert loaded is not None and loaded.project_meta.title == "豆包 CLI 论文测试"
+
+    rc_blocked = run_mcp_bridge(
+        [
+            "--session-id",
+            "sess_db_1",
+            "--data-dir",
+            str(settings.data_dir),
+            "--project-root",
+            str(project_root),
+            "--call-tool",
+            "document_exporter",
+            "--args-json",
+            "{}",
+            "--read-only",
+        ]
+    )
+    assert rc_blocked == 2
+
+    # 6. Internal Doubao helper files are hidden from student artifacts
+    from course_paper_writer.server.api import _list_session_artifacts
+
+    (workspace / "chart.png").write_bytes(b"\x89PNG\r\n")
+    art_names = [a["name"] for a in _list_session_artifacts(settings, "sess_db_1")]
+    assert "chart.png" in art_names
+    assert "AGENTS.md" not in art_names
+    assert wrapper_name not in art_names

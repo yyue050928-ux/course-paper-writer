@@ -256,6 +256,62 @@ async def _serve_stdio(server: CourseworkMCPServer) -> int:
     return 0
 
 
+async def _run_single_tool_call(
+    server: CourseworkMCPServer,
+    *,
+    tool_name: str,
+    arguments: dict[str, Any],
+    allowed_tools: frozenset[str] | None = None,
+) -> int:
+    """Execute one Course Paper Writer tool directly and print structured JSON to stdout.
+
+    Used by local official CLIs (e.g., Doubao CLI) that invoke local workspace commands
+    without an external stdio MCP server hook.
+    """
+    stdout_buf = sys.stdout.buffer
+    clean_name = tool_name.strip()
+    if allowed_tools is not None and clean_name not in allowed_tools:
+        payload = {
+            "ok": False,
+            "error": (
+                f"当前处于逐步确认（只读）模式，已禁止直接执行写操作工具 `{clean_name}`。"
+                "请先在回复中说明计划并等待学生确认，或提醒学生切换至平衡审批/自动模式。"
+            ),
+        }
+        stdout_buf.write((json.dumps(payload, ensure_ascii=False) + "\n").encode("utf-8"))
+        stdout_buf.flush()
+        return 2
+
+    resp = await server.handle_request(
+        {
+            "jsonrpc": "2.0",
+            "id": 1,
+            "method": "tools/call",
+            "params": {"name": clean_name, "arguments": arguments},
+        }
+    )
+    if not resp or "error" in resp:
+        err_msg = (resp or {}).get("error", {}).get("message", "工具调用失败")
+        payload = {"ok": False, "error": str(err_msg)}
+        stdout_buf.write((json.dumps(payload, ensure_ascii=False) + "\n").encode("utf-8"))
+        stdout_buf.flush()
+        return 1
+
+    result = resp.get("result") or {}
+    content = result.get("content") or []
+    text_out = ""
+    for block in content:
+        if isinstance(block, dict) and block.get("type") == "text":
+            text_out = str(block.get("text") or "")
+            if text_out:
+                break
+    if not text_out:
+        text_out = json.dumps({"ok": not bool(result.get("isError"))}, ensure_ascii=False)
+    stdout_buf.write((text_out.rstrip("\n") + "\n").encode("utf-8"))
+    stdout_buf.flush()
+    return 1 if result.get("isError") else 0
+
+
 def run_mcp_bridge(argv: Sequence[str] | None = None) -> int:
     """CLI entrypoint for `python -m course_paper_writer.mcp_bridge` and `--internal-mcp-server`."""
     parser = argparse.ArgumentParser(description="Course Paper Writer local stdio MCP server.")
@@ -266,6 +322,11 @@ def run_mcp_bridge(argv: Sequence[str] | None = None) -> int:
     parser.add_argument("--web-search-provider", default="", help="Optional web search provider.")
     parser.add_argument("--academic-contact-email", default="", help="Optional polite-pool email.")
     parser.add_argument("--auto-overwrite", action="store_true", help="Allow overwriting existing export targets.")
+    parser.add_argument("--call-tool", default="", help="Invoke one tool directly and exit (single-shot bridge).")
+    parser.add_argument("--args-json", default="", help="JSON object string of arguments for --call-tool.")
+    parser.add_argument("--args-file", type=Path, default=None, help="UTF-8 JSON file of arguments for --call-tool.")
+    parser.add_argument("--args-stdin", action="store_true", help="Read JSON arguments from stdin for --call-tool.")
+    parser.add_argument("--read-only", action="store_true", help="Restrict --call-tool to read-only domain tools.")
     args = parser.parse_args(list(argv) if argv is not None else None)
 
     settings = Settings(
@@ -283,6 +344,52 @@ def run_mcp_bridge(argv: Sequence[str] | None = None) -> int:
         session_id=args.session_id,
         auto_overwrite_exports=bool(args.auto_overwrite),
     )
+
+    if args.call_tool.strip():
+        raw_args = ""
+        if args.args_file is not None:
+            raw_args = args.args_file.read_text(encoding="utf-8")
+        elif args.args_stdin:
+            raw_args = sys.stdin.buffer.read().decode("utf-8", errors="replace")
+        elif args.args_json:
+            raw_args = args.args_json
+        try:
+            parsed_args = json.loads(raw_args) if raw_args.strip() else {}
+            if not isinstance(parsed_args, dict):
+                raise ValueError("工具参数必须是 JSON 对象。")
+        except Exception as exc:
+            err_payload = {"ok": False, "error": f"解析工具参数 JSON 失败：{exc}"}
+            sys.stdout.buffer.write((json.dumps(err_payload, ensure_ascii=False) + "\n").encode("utf-8"))
+            sys.stdout.buffer.flush()
+            return 2
+
+        read_only_set: frozenset[str] | None = (
+            frozenset(
+                {
+                    "load_skill",
+                    "update_session_state",
+                    "file_parser",
+                    "academic_search",
+                    "verify_references",
+                    "profile_dataset",
+                    "web_search",
+                }
+            )
+            if args.read_only
+            else None
+        )
+        try:
+            return asyncio.run(
+                _run_single_tool_call(
+                    server,
+                    tool_name=args.call_tool,
+                    arguments=parsed_args,
+                    allowed_tools=read_only_set,
+                )
+            )
+        except KeyboardInterrupt:
+            return 0
+
     try:
         return asyncio.run(_serve_stdio(server))
     except KeyboardInterrupt:

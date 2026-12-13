@@ -154,10 +154,17 @@ export function SettingsModal({
     const initProvider = initialSettings.llm_provider || "api";
     if (
       initialSettings.cli_backends_enabled &&
-      (initialTab === "cli" || initProvider === "codex_cli" || initProvider === "antigravity_cli")
+      (initialTab === "cli" ||
+        initProvider === "codex_cli" ||
+        initProvider === "antigravity_cli" ||
+        initProvider === "doubao_cli")
     ) {
       setBackendTab(initialTab === "api" ? "api" : "cli");
-      if (initProvider === "codex_cli" || initProvider === "antigravity_cli") {
+      if (
+        initProvider === "codex_cli" ||
+        initProvider === "antigravity_cli" ||
+        initProvider === "doubao_cli"
+      ) {
         setCliProvider(initProvider);
       }
     } else {
@@ -562,7 +569,7 @@ export function SettingsModal({
                 </button>
               </div>
 
-              <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-2">
+              <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-3">
                 {(
                   [
                     {
@@ -576,6 +583,12 @@ export function SettingsModal({
                       title: "Google Antigravity CLI",
                       cmd: "agy",
                       desc: "调用官方 agy stream-json + 沙箱 + MCP 桥接",
+                    },
+                    {
+                      id: "doubao_cli" as const,
+                      title: "豆包 CLI",
+                      cmd: "doubao",
+                      desc: "调用官方 doubao CLI，复用豆包客户端账号额度",
                     },
                   ] as const
                 ).map((item) => {
@@ -664,7 +677,13 @@ export function SettingsModal({
                     className="w-full rounded-xl border border-claude-200/80 bg-white px-3 py-2 text-xs text-stone-800 outline-none focus:border-claude-400 focus:ring-2 focus:ring-claude-200/60"
                   >
                     <option value="">
-                      默认（沿用 {cliProvider === "codex_cli" ? "codex" : "agy"} 当前模型）
+                      默认（沿用{" "}
+                      {cliProvider === "codex_cli"
+                        ? "codex"
+                        : cliProvider === "doubao_cli"
+                          ? "doubao"
+                          : "agy"}{" "}
+                      当前模型）
                     </option>
                     {cliModel &&
                       !selectedCliStatus.models.some((m) => m.id === cliModel) && (
@@ -686,7 +705,9 @@ export function SettingsModal({
                     placeholder={
                       cliProvider === "codex_cli"
                         ? "留空使用本机 codex 默认模型（如 gpt-5.4 / o3）"
-                        : "留空使用本机 agy 默认模型（可先点「重新检测」加载列表）"
+                        : cliProvider === "doubao_cli"
+                          ? "留空使用本机 doubao 默认模型（可先点「重新检测」加载列表）"
+                          : "留空使用本机 agy 默认模型（可先点「重新检测」加载列表）"
                     }
                     className="w-full rounded-xl border border-claude-200/80 bg-white/90 px-3.5 py-2 text-xs font-mono text-stone-800 outline-none transition focus:border-claude-400 focus:ring-2 focus:ring-claude-200/60"
                   />

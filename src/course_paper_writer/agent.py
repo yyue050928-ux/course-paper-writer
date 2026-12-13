@@ -246,7 +246,7 @@ class CourseworkAgent:
         history.append(user_msg)
         self.store.append_message(state.session_id, user_msg)
 
-        if self.settings.llm_provider in {"codex_cli", "antigravity_cli"} and self._client is None:
+        if self.settings.llm_provider in {"codex_cli", "antigravity_cli", "doubao_cli"} and self._client is None:
             return await self._chat_via_local_cli(
                 state=state,
                 user_message=user_message,
@@ -429,7 +429,12 @@ class CourseworkAgent:
 
         # Reload session ledger updated by the local MCP bridge subprocess during this turn.
         fresh_state = self.store.load_state(state.session_id) or state
-        thread_key = "codex" if provider == "codex_cli" else "antigravity"
+        thread_key_map = {
+            "codex_cli": "codex",
+            "antigravity_cli": "antigravity",
+            "doubao_cli": "doubao",
+        }
+        thread_key = thread_key_map.get(provider, provider)
         if out.thread_id:
             fresh_state.cli_threads[thread_key] = out.thread_id
         self.store.save_state(fresh_state)

@@ -1,7 +1,7 @@
 import { Gauge, Lightbulb, RefreshCw } from "lucide-react";
 import type { CLIQuotaBucket, CLIQuotaInfo } from "../types";
 
-export type CLITarget = "codex_cli" | "antigravity_cli";
+export type CLITarget = "codex_cli" | "antigravity_cli" | "doubao_cli";
 
 export function formatQuotaPercent(value: number): string {
   const clamped = Math.max(0, Math.min(100, value));
@@ -76,7 +76,7 @@ function buildAllocationAdvice(
     shortRemaining: number;
   }
   const candidates: Candidate[] = [];
-  for (const key of ["codex_cli", "antigravity_cli"] as const) {
+  for (const key of ["codex_cli", "antigravity_cli", "doubao_cli"] as const) {
     const q = quotas[key];
     if (!q?.available) continue;
     for (const grp of q.groups) {
@@ -89,7 +89,9 @@ function buildAllocationAdvice(
           ? grp.name === "Codex 订阅额度"
             ? "OpenAI Codex CLI"
             : grp.name
-          : `Antigravity · ${grp.name}`;
+          : key === "doubao_cli"
+            ? `豆包 CLI · ${grp.name}`
+            : `Antigravity · ${grp.name}`;
       candidates.push({ label, minRemaining: minRem, shortRemaining: shortRem });
     }
   }
@@ -137,7 +139,10 @@ export function CLIQuotaOverview({
   onRefresh,
 }: Props) {
   const latestFetchedAt =
-    quotas?.antigravity_cli?.fetched_at || quotas?.codex_cli?.fetched_at || "";
+    quotas?.antigravity_cli?.fetched_at ||
+    quotas?.codex_cli?.fetched_at ||
+    quotas?.doubao_cli?.fetched_at ||
+    "";
   const updatedText = formatLocalTime(latestFetchedAt);
   const advice = buildAllocationAdvice(quotas);
 
@@ -170,11 +175,11 @@ export function CLIQuotaOverview({
         </div>
       ) : !quotas ? (
         <div className="rounded-xl bg-stone-50/90 px-3 py-2.5 text-[11px] text-stone-500">
-          点击右上角「刷新额度」即可查看本机已登录的 Codex 与 Antigravity 官方账号剩余用量。
+          点击右上角「刷新额度」即可查看本机已登录的 Codex、Antigravity 与豆包官方 CLI 状态与剩余用量。
         </div>
       ) : (
         <div className="space-y-2.5">
-          {(["codex_cli", "antigravity_cli"] as const).map((key) => {
+          {(["codex_cli", "antigravity_cli", "doubao_cli"] as const).map((key) => {
             const q = quotas[key];
             if (!q) return null;
             const isSelected = selectedProvider === key;

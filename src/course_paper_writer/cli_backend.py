@@ -1,13 +1,13 @@
-"""Safe desktop-only subprocess runner for unmodified official local CLIs (Codex & Antigravity).
+"""Safe desktop-only subprocess runner for unmodified official local CLIs (Codex, Antigravity & Doubao).
 
 Compliance & anti-ban design principles:
 1. Hard-gated to `settings.desktop_mode == True` (strictly single-user local desktop usage;
    multi-user web deployments can never invoke local CLI subprocesses).
 2. Invokes only unmodified official CLI binaries discovered on the student's machine
-   (`codex` / `agy`), without reading, copying, proxying, or spoofing any OAuth tokens.
+   (`codex` / `agy` / `doubao`), without reading, copying, proxying, or spoofing any auth tokens.
 3. Delegates each student turn as a native agent session (not a raw completion proxy) inside
    an isolated per-session sandbox directory, attaching Course Paper Writer domain tools
-   exclusively via standard local stdio MCP (`course_paper_writer.mcp_bridge`).
+   exclusively via standard local stdio MCP or local single-shot bridge (`course_paper_writer.mcp_bridge`).
 4. Enforces single-flight execution per workspace, `shell=False`, sandbox flags, and full
    process-tree termination on cancellation or timeout.
 """
@@ -35,8 +35,8 @@ from course_paper_writer.mcp_bridge import MCP_SERVER_NAME, build_mcp_server_spe
 from course_paper_writer.prompts import PromptManager
 from course_paper_writer.state import SessionState, SQLiteSessionStore
 
-CLIProviderId = Literal["codex_cli", "antigravity_cli"]
-CLI_PROVIDER_IDS: frozenset[str] = frozenset({"codex_cli", "antigravity_cli"})
+CLIProviderId = Literal["codex_cli", "antigravity_cli", "doubao_cli"]
+CLI_PROVIDER_IDS: frozenset[str] = frozenset({"codex_cli", "antigravity_cli", "doubao_cli"})
 
 StreamStartHook = Callable[[], Awaitable[None]]
 TokenHook = Callable[[str], Awaitable[None]]
@@ -265,6 +265,34 @@ def resolve_antigravity_command() -> tuple[list[str], str] | None:
     if not raw:
         return None
     resolved = Path(raw).resolve()
+    return [str(resolved)], str(resolved)
+
+
+def resolve_doubao_command() -> tuple[list[str], str] | None:
+    """Resolve official ByteDance Doubao CLI (`@bytedance/doubao-cli`) into a safe `shell=False` prefix.
+
+    On Windows, npm installs a `doubao.cmd` / `doubao.ps1` shim pointing at
+    `node_modules/@bytedance/doubao-cli/scripts/run.cjs`. Executing `node <run.cjs>`
+    directly avoids `cmd.exe` argument quoting quirks while preserving official runtime env.
+    """
+    raw = shutil.which("doubao")
+    if not raw:
+        return None
+    resolved = Path(raw).resolve()
+    if sys.platform == "win32" and resolved.suffix.lower() in {".cmd", ".bat", ".ps1"}:
+        run_cjs = (
+            resolved.parent
+            / "node_modules"
+            / "@bytedance"
+            / "doubao-cli"
+            / "scripts"
+            / "run.cjs"
+        )
+        if run_cjs.is_file():
+            bundled_node = resolved.parent / "node.exe"
+            node_exe = str(bundled_node) if bundled_node.is_file() else (shutil.which("node") or "")
+            if node_exe:
+                return [node_exe, str(run_cjs)], str(resolved)
     return [str(resolved)], str(resolved)
 
 
@@ -525,15 +553,122 @@ async def detect_antigravity_status() -> CLIProviderStatus:
     return status
 
 
+def parse_doubao_models_output(raw_text: str) -> list[CLIModelOption]:
+    """Parse `doubao model list --json` output into selectable `CLIModelOption` entries."""
+    payload: dict[str, Any] | None = None
+    for line in raw_text.splitlines():
+        cleaned = line.strip()
+        if not cleaned or not cleaned.startswith("{"):
+            continue
+        try:
+            obj = json.loads(cleaned)
+        except json.JSONDecodeError:
+            continue
+        if isinstance(obj, dict) and obj.get("type") == "result":
+            payload = obj
+            break
+    if payload is None:
+        return []
+    result = payload.get("result")
+    if not isinstance(result, dict):
+        return []
+    raw_models = result.get("models")
+    if not isinstance(raw_models, list):
+        return []
+
+    options: list[CLIModelOption] = []
+    seen: set[str] = set()
+    for item in raw_models:
+        if not isinstance(item, dict):
+            continue
+        model_id = str(item.get("id") or "").strip()
+        if not model_id or model_id in seen:
+            continue
+        seen.add(model_id)
+        label = str(item.get("name") or model_id).strip() or model_id
+        is_default = bool(item.get("is_default"))
+        efforts = item.get("efforts")
+        desc = ""
+        if isinstance(efforts, list) and efforts:
+            effort_str = " / ".join(str(e).strip() for e in efforts if str(e).strip())
+            if effort_str:
+                desc = f"推理强度：{effort_str}"
+        options.append(
+            CLIModelOption(
+                id=model_id,
+                label=label,
+                description=desc,
+                is_default=is_default,
+            )
+        )
+    options.sort(key=lambda m: (0 if m.is_default else 1))
+    return options
+
+
+async def detect_doubao_status() -> CLIProviderStatus:
+    """Detect official ByteDance Doubao CLI installation, auth status, and available models."""
+    status = CLIProviderStatus(
+        provider="doubao_cli",
+        display_name="豆包 CLI",
+        binary_name="doubao",
+        install_hint="npm install -g @bytedance/doubao-cli --foreground-scripts",
+        login_hint="doubao login",
+    )
+    found = resolve_doubao_command()
+    if not found:
+        status.status_detail = "未检测到本机 doubao 命令，请先安装官方 @bytedance/doubao-cli。"
+        return status
+
+    prefix, display_path = found
+    status.installed = True
+    status.binary_path = display_path
+
+    (v_rc, v_out, v_err), (a_rc, a_out, a_err) = await asyncio.gather(
+        _run_probe_cmd([*prefix, "--version"], timeout_sec=8.0),
+        _run_probe_cmd([*prefix, "auth", "status"], timeout_sec=10.0),
+    )
+
+    version_line = (v_out or v_err).splitlines()[0].strip() if (v_out or v_err) else ""
+    status.version = version_line
+
+    auth_text = "\n".join(part for part in (a_out, a_err) if part).strip()
+    lower = auth_text.lower()
+    is_logged_in = (
+        a_rc == 0
+        and any(tok in auth_text or tok in lower for tok in ("登录成功", "已通过验证", "logged in", "authenticated"))
+        and not any(tok in auth_text or tok in lower for tok in ("未登录", "尚未登录", "not logged in"))
+    )
+
+    if is_logged_in:
+        status.logged_in = True
+        status.ready = True
+        m_rc, m_out, _m_err = await _run_probe_cmd([*prefix, "model", "list", "--json"], timeout_sec=14.0)
+        models = parse_doubao_models_output(m_out) if m_rc == 0 else []
+        status.models = models
+        if models:
+            status.status_detail = f"已就绪（已登录，检测到 {len(models)} 个可用模型）"
+        else:
+            status.status_detail = "已就绪（豆包官方账号已验证）"
+    elif v_rc != 0:
+        status.status_detail = f"检测到 doubao 但运行异常：{version_line or a_err or '未知错误'}"
+    else:
+        status.logged_in = False
+        status.ready = False
+        status.status_detail = "已安装但尚未登录，请在终端运行 `doubao login` 扫码完成官方授权。"
+    return status
+
+
 async def detect_all_cli_providers() -> dict[str, CLIProviderStatus]:
-    """Probe all supported P0 official CLIs concurrently."""
-    codex_st, agy_st = await asyncio.gather(
+    """Probe all supported official CLIs concurrently."""
+    codex_st, agy_st, doubao_st = await asyncio.gather(
         detect_codex_status(),
         detect_antigravity_status(),
+        detect_doubao_status(),
     )
     return {
         "codex_cli": codex_st,
         "antigravity_cli": agy_st,
+        "doubao_cli": doubao_st,
     }
 
 
@@ -1070,6 +1205,42 @@ async def fetch_antigravity_quota(*, now: datetime | None = None) -> CLIQuotaInf
     return parse_antigravity_usage_output(out, now=ref_now)
 
 
+async def fetch_doubao_quota(now: datetime | None = None) -> CLIQuotaInfo:
+    """Return read-only status summary for Doubao CLI (no official local quota % endpoint yet)."""
+    ref_now = now or datetime.now(timezone.utc)
+    st = await detect_doubao_status()
+    if not st.installed:
+        return CLIQuotaInfo(
+            provider="doubao_cli",
+            display_name="豆包 CLI",
+            available=False,
+            plan_label="豆包个人账号",
+            note="未检测到本机官方 `doubao` CLI，安装并登录后可直接使用豆包客户端额度。",
+            fetched_at=_iso_utc(ref_now),
+        )
+    if not st.logged_in:
+        return CLIQuotaInfo(
+            provider="doubao_cli",
+            display_name="豆包 CLI",
+            available=False,
+            plan_label="豆包个人账号",
+            note="已安装豆包 CLI 但尚未登录，请在终端运行 `doubao login` 完成扫码授权。",
+            fetched_at=_iso_utc(ref_now),
+        )
+    model_count = len(st.models)
+    summary = f"已登录（{model_count} 个模型可用）" if model_count else "已登录豆包官方账号"
+    return CLIQuotaInfo(
+        provider="doubao_cli",
+        display_name="豆包 CLI",
+        available=False,
+        plan_label="豆包个人账号",
+        summary=summary,
+        note="豆包 CLI 当前未开放本地剩余额度百分比查询，实际用量与限流以豆包客户端个人账号为准。",
+        source="doubao auth status",
+        fetched_at=_iso_utc(ref_now),
+    )
+
+
 async def fetch_all_cli_quotas(*, force_refresh: bool = False) -> tuple[dict[str, CLIQuotaInfo], bool]:
     """Fetch official quota snapshots for all supported local CLIs with a polite short TTL cache."""
     global _CLI_QUOTA_CACHE
@@ -1079,13 +1250,15 @@ async def fetch_all_cli_quotas(*, force_refresh: bool = False) -> tuple[dict[str
         if (now_mono - cached_at) < _CLI_QUOTA_CACHE_TTL_SEC:
             return cached_data, True
 
-    codex_q, agy_q = await asyncio.gather(
+    codex_q, agy_q, doubao_q = await asyncio.gather(
         fetch_codex_quota(),
         fetch_antigravity_quota(),
+        fetch_doubao_quota(),
     )
     result: dict[str, CLIQuotaInfo] = {
         "codex_cli": codex_q,
         "antigravity_cli": agy_q,
+        "doubao_cli": doubao_q,
     }
     _CLI_QUOTA_CACHE = (time.monotonic(), result)
     return result, False
@@ -1158,6 +1331,7 @@ def build_cli_turn_prompt(
     user_message: str,
     uploaded_files: list[str],
     is_resume: bool,
+    tool_bridge_mode: Literal["mcp", "workspace_cli"] = "mcp",
 ) -> str:
     """Assemble either the initial full coursework brief or a compact resume delta for a CLI turn."""
     uploads_dir = (settings.uploads_dir / state.session_id).resolve()
@@ -1165,26 +1339,46 @@ def build_cli_turn_prompt(
 
     if not is_resume:
         system_prompt = prompts.build_system_prompt(state, uploaded_files=uploaded_files)
-        cli_addendum = (
-            "# Local Official CLI Mode Instructions（桌面端官方 CLI 协作约定）\n"
-            f"- 当前会话工作区为独立隔离目录；所有课程领域专属工具已通过 `{MCP_SERVER_NAME}` MCP 服务器挂载："
-            "`load_skill`、`update_session_state`、`file_parser`、`academic_search`、`verify_references`、"
-            "`profile_dataset`、`web_search`、`python_sandbox`、`document_exporter`、`export_defense_pptx`。\n"
-            "- **优先调用上述 MCP 工具**同步全局一致性账本（`update_session_state`）、加载专项写作规范（`load_skill`）、"
-            "检索并核验真实文献（`academic_search` / `verify_references`）、剖析数据与导出 Word/LaTeX/PPTX"
-            f"（导出目录：`{exports_dir}`；已上传课程资料目录：`{uploads_dir}`）。\n"
-            "- **关于关键节点确认**：本模式为单轮委托执行（无弹窗阻塞工具 `confirm_step`）。"
-            "当遇到需要学生拍板的门禁（如确认学科大类、课程题目、大纲方向）时，请直接在回复中给出清晰的编号选项并等待学生下一条回复。"
-        )
+        if tool_bridge_mode == "workspace_cli":
+            bridge_cmd = ".\\cpw_tool.cmd" if sys.platform == "win32" else "./cpw_tool.sh"
+            cli_addendum = (
+                "# Local Official CLI Mode Instructions（桌面端官方豆包 CLI 协作约定）\n"
+                f"- 当前会话工作区为独立隔离目录；所有课程领域专属工具已通过工作区脚本 `{bridge_cmd}` 桥接（详细用法见本目录 `AGENTS.md`）："
+                "`load_skill`、`update_session_state`、`file_parser`、`academic_search`、`verify_references`、"
+                "`profile_dataset`、`web_search`、`python_sandbox`、`document_exporter`、`export_defense_pptx`。\n"
+                f"- **优先通过 `{bridge_cmd} --call-tool <工具名> --args-file <json文件>`（或 `--args-json`）调用上述工具**"
+                "同步全局一致性账本（`update_session_state`）、加载专项写作规范（`load_skill`）、"
+                "检索并核验真实文献（`academic_search` / `verify_references`）、剖析数据与导出 Word/LaTeX/PPTX"
+                f"（导出目录：`{exports_dir}`；已上传课程资料目录：`{uploads_dir}`）。\n"
+                "- **关于关键节点确认**：本模式为单轮委托执行（无弹窗阻塞工具 `confirm_step`）。"
+                "当遇到需要学生拍板的门禁（如确认学科大类、课程题目、大纲方向）时，请直接在回复中给出清晰的编号选项并等待学生下一条回复。"
+            )
+        else:
+            cli_addendum = (
+                "# Local Official CLI Mode Instructions（桌面端官方 CLI 协作约定）\n"
+                f"- 当前会话工作区为独立隔离目录；所有课程领域专属工具已通过 `{MCP_SERVER_NAME}` MCP 服务器挂载："
+                "`load_skill`、`update_session_state`、`file_parser`、`academic_search`、`verify_references`、"
+                "`profile_dataset`、`web_search`、`python_sandbox`、`document_exporter`、`export_defense_pptx`。\n"
+                "- **优先调用上述 MCP 工具**同步全局一致性账本（`update_session_state`）、加载专项写作规范（`load_skill`）、"
+                "检索并核验真实文献（`academic_search` / `verify_references`）、剖析数据与导出 Word/LaTeX/PPTX"
+                f"（导出目录：`{exports_dir}`；已上传课程资料目录：`{uploads_dir}`）。\n"
+                "- **关于关键节点确认**：本模式为单轮委托执行（无弹窗阻塞工具 `confirm_step`）。"
+                "当遇到需要学生拍板的门禁（如确认学科大类、课程题目、大纲方向）时，请直接在回复中给出清晰的编号选项并等待学生下一条回复。"
+            )
         return (
             f"{system_prompt}\n\n---\n\n{cli_addendum}\n\n---\n\n"
             f"# Student Request（学生当前消息）\n{user_message}"
         )
 
-    # Resuming an existing native Codex thread / Antigravity conversation: only send fresh state delta.
+    # Resuming an existing native CLI session: only send fresh state delta.
+    update_hint = (
+        f"当前会话账本最新状态（如有更新请通过工作区 `cpw_tool` 调用 `update_session_state` 保持同步）："
+        if tool_bridge_mode == "workspace_cli"
+        else f"当前会话账本最新状态（如有更新请调用 `{MCP_SERVER_NAME}` 的 `update_session_state` 保持同步）："
+    )
     parts: list[str] = [
         "<session_state_sync>",
-        f"当前会话账本最新状态（如有更新请调用 `{MCP_SERVER_NAME}` 的 `update_session_state` 保持同步）：",
+        update_hint,
         state.render_for_prompt(),
     ]
     if uploaded_files:
@@ -1359,6 +1553,316 @@ def build_antigravity_exec_argv(
     if resume_conversation_id:
         argv.extend(["--conversation", resume_conversation_id])
     return argv
+
+
+def prepare_doubao_workspace(
+    *,
+    settings: Settings,
+    session_id: str,
+    approval_mode: str,
+) -> tuple[Path, dict[str, str]]:
+    """Create isolated workspace + non-secret `cpw_tool` wrapper + `AGENTS.md` for official Doubao CLI.
+
+    Secrets (e.g., optional web search API key) are never written to disk; they are returned
+    as `extra_env` to be inherited strictly by the ephemeral child process.
+    """
+    workspace = (settings.sandbox_dir / session_id).resolve()
+    workspace.mkdir(parents=True, exist_ok=True)
+    uploads_dir = (settings.uploads_dir / session_id).resolve()
+    exports_dir = (settings.exports_dir / session_id).resolve()
+
+    mcp_cmd, mcp_args, mcp_env = build_mcp_server_spec(
+        settings,
+        session_id,
+        auto_overwrite_exports=(approval_mode == "auto"),
+    )
+    bridge_args = [*mcp_args]
+    if approval_mode == "strict":
+        bridge_args.append("--read-only")
+
+    if sys.platform == "win32":
+        quoted_parts = [f'"{mcp_cmd}"'] + [f'"{a}"' for a in bridge_args]
+        wrapper_path = workspace / "cpw_tool.cmd"
+        wrapper_path.write_text(
+            "@echo off\r\n" + " ".join(quoted_parts) + " %*\r\n",
+            encoding="utf-8",
+        )
+        invoke_hint = ".\\cpw_tool.cmd"
+    else:
+        import shlex
+
+        quoted = " ".join(shlex.quote(part) for part in [mcp_cmd, *bridge_args])
+        wrapper_path = workspace / "cpw_tool.sh"
+        wrapper_path.write_text(
+            f"#!/bin/sh\nexec {quoted} \"$@\"\n",
+            encoding="utf-8",
+        )
+        try:
+            wrapper_path.chmod(0o700)
+        except OSError:
+            pass
+        invoke_hint = "./cpw_tool.sh"
+
+    readonly_note = (
+        "\n- **当前为逐步确认（只读）模式**：`python_sandbox`、`document_exporter`、`export_defense_pptx` 已被锁禁。"
+        "若需执行代码或导出文件，请先在回复中说明方案并请学生确认或切换模式。\n"
+        if approval_mode == "strict"
+        else ""
+    )
+    agents_md = (
+        "# Course Paper Writer 本地课程论文工具桥接指南\n\n"
+        f"- 隔离工作目录：`{workspace}`\n"
+        f"- 学生上传资料目录：`{uploads_dir}`\n"
+        f"- 论文与答辩产物导出目录：`{exports_dir}`\n"
+        f"{readonly_note}\n"
+        "## 可用领域工具\n"
+        "通过终端执行以下统一桥接脚本调用课程论文专属工具（返回 UTF-8 JSON，自动与前端右侧栏同步）：\n"
+        f"- 短参数调用：`{invoke_hint} --call-tool <工具名> --args-json \"{{...}}\"`\n"
+        f"- 长文本/正文导出推荐先写入临时 JSON 文件再调用：`{invoke_hint} --call-tool <工具名> --args-file _tool_args.json`\n\n"
+        "工具清单：\n"
+        "1. `load_skill`: 加载专项写作规范（`term_paper`/`lab_report`/`course_design`/`polish_and_defense`/`data_viz_advisor`/`citation_verifier`/`anti_defensive_polish`/`rubric_peer_review`/`literature_card`/`diagram_architect`/`math_modeling`）\n"
+        "2. `update_session_state`: 同步课程元数据、大纲、术语表、核验文献、审校门禁到软件状态账本\n"
+        "3. `file_parser`: 解析学生上传目录中的 PDF/DOCX/CSV/XLSX/TXT/代码文件\n"
+        "4. `academic_search`: 检索 Crossref / OpenAlex / arXiv / Semantic Scholar 真实学术文献\n"
+        "5. `verify_references`: 逐条交叉核验文献 DOI/作者/年份/卷期并标记异常\n"
+        "6. `profile_dataset`: 剖析 CSV/Excel 实验数据集的分布、缺失值与统计特征\n"
+        "7. `web_search`: 检索最新政策、标准与公开数据\n"
+        "8. `python_sandbox`: 运行 Python 统计分析与科研绘图代码（输出图片供论文引用）\n"
+        "9. `document_exporter`: 导出规范排版 Word (.docx) / LaTeX / Markdown 论文\n"
+        "10. `export_defense_pptx`: 生成答辩汇报 PPTX 演示文稿\n"
+    )
+    (workspace / "AGENTS.md").write_text(agents_md, encoding="utf-8")
+    return workspace, mcp_env
+
+
+def build_doubao_exec_argv(
+    *,
+    cmd_prefix: list[str],
+    settings: Settings,
+    workspace: Path,
+    approval_mode: str,
+    reasoning_effort: str | None = None,
+    resume_session_id: str | None = None,
+) -> list[str]:
+    """Build safe `shell=False` argv for unmodified official `doubao -p - --output-format stream-json`."""
+    argv: list[str] = [*cmd_prefix, "-C", str(workspace)]
+
+    if resume_session_id:
+        argv.extend(["--resume", resume_session_id])
+
+    if settings.cli_model.strip():
+        argv.extend(["--model", settings.cli_model.strip()])
+
+    if reasoning_effort:
+        # All Doubao CLI models support low/medium/high; clamp higher levels safely to avoid CLI rejection.
+        effort_map = {"low": "low", "medium": "medium", "high": "high", "xhigh": "high", "max": "high"}
+        mapped = effort_map.get(reasoning_effort.strip().lower())
+        if mapped:
+            argv.extend(["--effort", mapped])
+
+    perm_mode = "always_allow" if approval_mode == "auto" else "ask_risky"
+    argv.extend(["--permission-mode", perm_mode, "-p", "-", "--output-format", "stream-json"])
+    return argv
+
+
+_DOUBAO_CALL_TOOL_RE = re.compile(r"--call-tool\s+['\"]?([A-Za-z0-9_.-]+)['\"]?")
+
+
+def _extract_doubao_bridge_call(raw_name: str, params: dict[str, Any]) -> tuple[str, dict[str, Any]]:
+    """Map Doubao CLI Bash invocations of `cpw_tool --call-tool <name>` back to canonical tool names."""
+    if raw_name.lower() in {"bash", "shell", "command", "terminal"}:
+        cmd = str(params.get("command") or "")
+        match = _DOUBAO_CALL_TOOL_RE.search(cmd)
+        if match:
+            canonical = _normalize_tool_name(match.group(1))
+            parsed_args: dict[str, Any] = {"command": cmd}
+            args_idx = cmd.find("--args-json")
+            if args_idx >= 0:
+                tail = cmd[args_idx + len("--args-json") :].strip()
+                brace_start = tail.find("{")
+                brace_end = tail.rfind("}")
+                if brace_start >= 0 and brace_end > brace_start:
+                    try:
+                        maybe = json.loads(tail[brace_start : brace_end + 1])
+                        if isinstance(maybe, dict):
+                            parsed_args = maybe
+                    except json.JSONDecodeError:
+                        pass
+            return canonical, parsed_args
+    return _normalize_tool_name(raw_name), params
+
+
+def _extract_doubao_tool_output(raw_text: str, *, is_error: bool) -> dict[str, Any]:
+    """Parse Doubao CLI Bash/tool text output (stripping `Command '...' exited... stdout:` wrapper)."""
+    cleaned = raw_text.strip()
+    marker = "stdout:"
+    idx = cleaned.find(marker)
+    if idx >= 0:
+        candidate = cleaned[idx + len(marker) :].strip()
+        if candidate:
+            cleaned = candidate
+    if cleaned.startswith("{"):
+        parsed = _parse_maybe_json_result(cleaned, default_ok=not is_error)
+        return parsed
+    # Attempt to locate the final JSON object line printed by cpw_tool.
+    for line in reversed(cleaned.splitlines()):
+        stripped = line.strip()
+        if stripped.startswith("{") and stripped.endswith("}"):
+            try:
+                obj = json.loads(stripped)
+                if isinstance(obj, dict):
+                    obj.setdefault("ok", not is_error)
+                    return obj
+            except json.JSONDecodeError:
+                continue
+    return _parse_maybe_json_result(cleaned, default_ok=not is_error)
+
+
+class DoubaoEventParser:
+    """Incremental NDJSON parser for `doubao -p - --output-format stream-json` stdout events."""
+
+    def __init__(self) -> None:
+        self.session_id: str | None = None
+        self.streamed_parts: list[str] = []
+        self.assistant_texts: list[str] = []
+        self.final_content: str = ""
+        self.fatal_error: str = ""
+        self.tool_events: list[dict[str, Any]] = []
+        self.generated_files: list[str] = []
+        self._tool_calls: dict[str, tuple[str, dict[str, Any]]] = {}
+        self._stream_started = False
+
+    async def feed_line(
+        self,
+        raw_line: str,
+        *,
+        on_stream_start: StreamStartHook | None = None,
+        on_token: TokenHook | None = None,
+        on_tool_start: ToolStartHook | None = None,
+        on_tool_end: ToolEndHook | None = None,
+    ) -> None:
+        line = raw_line.strip()
+        if not line or not line.startswith("{"):
+            return
+        try:
+            ev = json.loads(line)
+        except json.JSONDecodeError:
+            return
+        if not isinstance(ev, dict):
+            return
+
+        sid = ev.get("session_id")
+        if isinstance(sid, str) and sid:
+            self.session_id = sid
+
+        ev_type = str(ev.get("type") or "")
+
+        if ev_type == "system":
+            return
+
+        if ev_type == "stream_event":
+            inner = ev.get("event")
+            if not isinstance(inner, dict):
+                return
+            if inner.get("type") == "content_block_delta":
+                delta = inner.get("delta")
+                if isinstance(delta, dict) and delta.get("type") == "text_delta":
+                    text = str(delta.get("text") or "")
+                    if text:
+                        if not self._stream_started:
+                            self._stream_started = True
+                            if on_stream_start:
+                                await on_stream_start()
+                        self.streamed_parts.append(text)
+                        if on_token:
+                            await on_token(text)
+            return
+
+        if ev_type == "assistant":
+            msg = ev.get("message")
+            if not isinstance(msg, dict):
+                return
+            blocks = msg.get("content")
+            if not isinstance(blocks, list):
+                return
+            for block in blocks:
+                if not isinstance(block, dict):
+                    continue
+                btype = str(block.get("type") or "")
+                if btype == "tool_use":
+                    use_id = str(block.get("id") or "")
+                    raw_name = str(block.get("name") or "cli_tool")
+                    raw_input = block.get("input")
+                    params = raw_input if isinstance(raw_input, dict) else {}
+                    tool_name, norm_params = _extract_doubao_bridge_call(raw_name, params)
+                    if use_id:
+                        self._tool_calls[use_id] = (tool_name, norm_params)
+                    if on_tool_start:
+                        await on_tool_start(tool_name, norm_params)
+                elif btype == "text":
+                    txt = str(block.get("text") or "").strip()
+                    if txt:
+                        self.assistant_texts.append(txt)
+            return
+
+        if ev_type == "user":
+            msg = ev.get("message")
+            if not isinstance(msg, dict):
+                return
+            blocks = msg.get("content")
+            if not isinstance(blocks, list):
+                return
+            for block in blocks:
+                if not isinstance(block, dict) or block.get("type") != "tool_result":
+                    continue
+                use_id = str(block.get("tool_use_id") or "")
+                tool_name, params = self._tool_calls.get(use_id, ("cli_tool", {}))
+                is_err = bool(block.get("is_error"))
+                raw_content = block.get("content")
+                if isinstance(raw_content, list):
+                    raw_text = "\n".join(
+                        str(item.get("text") or "")
+                        for item in raw_content
+                        if isinstance(item, dict) and item.get("text") is not None
+                    )
+                else:
+                    raw_text = str(raw_content or "")
+                result = _extract_doubao_tool_output(raw_text, is_error=is_err)
+                self.tool_events.append({"tool": tool_name, "args": params, "result": result})
+                _collect_generated_files_from_result(result, self.generated_files)
+                if on_tool_end:
+                    await on_tool_end(tool_name, result)
+            return
+
+        if ev_type == "result":
+            is_err = bool(ev.get("is_error")) or str(ev.get("subtype") or "") == "error_during_execution"
+            if is_err:
+                errors = ev.get("errors")
+                err_obj = ev.get("error")
+                if isinstance(errors, list) and errors:
+                    self.fatal_error = "；".join(str(e) for e in errors if e)
+                elif isinstance(err_obj, dict) and err_obj.get("message"):
+                    self.fatal_error = str(err_obj["message"])
+                else:
+                    self.fatal_error = "豆包 CLI 执行失败，请检查账号登录状态或模型可用性。"
+                return
+            res_obj = ev.get("result")
+            if isinstance(res_obj, dict):
+                content = str(res_obj.get("content") or "").strip()
+                if content:
+                    self.final_content = content
+            elif isinstance(res_obj, str) and res_obj.strip():
+                self.final_content = res_obj.strip()
+            if not self.streamed_parts:
+                fallback = self.final_content or ("\n\n".join(self.assistant_texts).strip())
+                if fallback:
+                    if not self._stream_started:
+                        self._stream_started = True
+                        if on_stream_start:
+                            await on_stream_start()
+                    self.streamed_parts.append(fallback)
+                    if on_token:
+                        await on_token(fallback)
 
 
 class CodexEventParser:
@@ -1632,7 +2136,7 @@ class AntigravityEventParser:
 
 
 class CLIAgentRunner:
-    """Desktop-only runner delegating coursework turns to official Codex or Antigravity CLIs."""
+    """Desktop-only runner delegating coursework turns to official Codex, Antigravity, or Doubao CLIs."""
 
     def __init__(
         self,
@@ -1667,6 +2171,19 @@ class CLIAgentRunner:
         async with _CLI_TURN_LOCK:
             if provider == "codex_cli":
                 return await self._run_codex_turn(
+                    state=state,
+                    user_message=user_message,
+                    uploaded_files=uploaded_files,
+                    approval_mode=approval_mode,
+                    reasoning_effort=reasoning_effort,
+                    on_stream_start=on_stream_start,
+                    on_token=on_token,
+                    on_stream_end=on_stream_end,
+                    on_tool_start=on_tool_start,
+                    on_tool_end=on_tool_end,
+                )
+            if provider == "doubao_cli":
+                return await self._run_doubao_turn(
                     state=state,
                     user_message=user_message,
                     uploaded_files=uploaded_files,
@@ -1877,6 +2394,112 @@ class CLIAgentRunner:
             generated_files=parser.generated_files,
         )
 
+    async def _run_doubao_turn(
+        self,
+        *,
+        state: SessionState,
+        user_message: str,
+        uploaded_files: list[str],
+        approval_mode: str,
+        reasoning_effort: str | None,
+        on_stream_start: StreamStartHook | None,
+        on_token: TokenHook | None,
+        on_stream_end: StreamEndHook | None,
+        on_tool_start: ToolStartHook | None,
+        on_tool_end: ToolEndHook | None,
+        _retry_fresh: bool = False,
+    ) -> CLITurnOutput:
+        found = resolve_doubao_command()
+        if not found:
+            raise RuntimeError(
+                "未检测到本机官方 `doubao` CLI。请先安装 `@bytedance/doubao-cli` 并在终端运行 `doubao login`。"
+            )
+        cmd_prefix, _ = found
+
+        workspace, bridge_env = prepare_doubao_workspace(
+            settings=self.settings,
+            session_id=state.session_id,
+            approval_mode=approval_mode,
+        )
+        prior_sid = None if _retry_fresh else (state.cli_threads.get("doubao") or None)
+
+        prompt = build_cli_turn_prompt(
+            prompts=self.prompts,
+            settings=self.settings,
+            state=state,
+            user_message=user_message,
+            uploaded_files=uploaded_files,
+            is_resume=bool(prior_sid),
+            tool_bridge_mode="workspace_cli",
+        )
+        argv = build_doubao_exec_argv(
+            cmd_prefix=cmd_prefix,
+            settings=self.settings,
+            workspace=workspace,
+            approval_mode=approval_mode,
+            reasoning_effort=reasoning_effort,
+            resume_session_id=prior_sid,
+        )
+
+        parser = DoubaoEventParser()
+        rc, stderr_text = await self._execute_streaming_cli(
+            argv=argv,
+            cwd=workspace,
+            stdin_payload=prompt.encode("utf-8"),
+            extra_env=bridge_env,
+            line_handler=lambda line: parser.feed_line(
+                line,
+                on_stream_start=on_stream_start,
+                on_token=on_token,
+                on_tool_start=on_tool_start,
+                on_tool_end=on_tool_end,
+            ),
+        )
+
+        if prior_sid and not _retry_fresh and (rc != 0 or parser.fatal_error) and not parser.streamed_parts:
+            err_hint = (parser.fatal_error + "\n" + stderr_text).lower()
+            if any(
+                k in err_hint
+                for k in ("not found", "session", "conversation", "unknown", "expired", "不存在", "无效")
+            ):
+                state.cli_threads.pop("doubao", None)
+                return await self._run_doubao_turn(
+                    state=state,
+                    user_message=user_message,
+                    uploaded_files=uploaded_files,
+                    approval_mode=approval_mode,
+                    reasoning_effort=reasoning_effort,
+                    on_stream_start=on_stream_start,
+                    on_token=on_token,
+                    on_stream_end=on_stream_end,
+                    on_tool_start=on_tool_start,
+                    on_tool_end=on_tool_end,
+                    _retry_fresh=True,
+                )
+
+        reply = (
+            "".join(parser.streamed_parts)
+            or parser.final_content
+            or "\n\n".join(parser.assistant_texts)
+        ).strip()
+        if parser.fatal_error and not reply:
+            raise RuntimeError(f"豆包 CLI 执行失败：{parser.fatal_error}")
+        if rc != 0 and not reply:
+            detail = parser.fatal_error or stderr_text
+            raise RuntimeError(
+                f"豆包 CLI 退出异常（code={rc}）：{detail[:500] or '请确认已在终端运行 doubao login 完成登录'}"
+            )
+
+        if parser._stream_started and on_stream_end:
+            await on_stream_end(reply)
+
+        return CLITurnOutput(
+            reply=reply,
+            thread_id=parser.session_id or prior_sid,
+            tool_events=parser.tool_events,
+            generated_files=parser.generated_files,
+        )
+
     async def _execute_streaming_cli(
         self,
         *,
@@ -1884,12 +2507,15 @@ class CLIAgentRunner:
         cwd: Path,
         stdin_payload: bytes,
         line_handler: Callable[[str], Awaitable[None]],
+        extra_env: dict[str, str] | None = None,
     ) -> tuple[int, str]:
         """Spawn official CLI subprocess with `shell=False`, stream stdout lines, and kill tree on cancel."""
         env = os.environ.copy()
         env.setdefault("PYTHONIOENCODING", "utf-8")
         env.setdefault("PYTHONUTF8", "1")
         env.setdefault("NO_COLOR", "1")
+        if extra_env:
+            env.update(extra_env)
 
         proc = await asyncio.create_subprocess_exec(
             *argv,

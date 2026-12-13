@@ -286,7 +286,9 @@ export default function App() {
   const [switchingModel, setSwitchingModel] = useState(false);
   const [showSettings, setShowSettings] = useState(false);
   const [settingsInitialTab, setSettingsInitialTab] = useState<"api" | "cli" | undefined>(undefined);
-  const [cliQuotas, setCliQuotas] = useState<Record<"codex_cli" | "antigravity_cli", CLIQuotaInfo> | null>(null);
+  const [cliQuotas, setCliQuotas] = useState<
+    Record<"codex_cli" | "antigravity_cli" | "doubao_cli", CLIQuotaInfo> | null
+  >(null);
   const [loadingCliQuotas, setLoadingCliQuotas] = useState(false);
   const autoQuotaFetchedRef = useRef(false);
   const [showDisciplineMenu, setShowDisciplineMenu] = useState(false);
@@ -424,7 +426,9 @@ export default function App() {
           setModelSettings(settings);
           if (
             settings.cli_backends_enabled &&
-            (settings.llm_provider === "codex_cli" || settings.llm_provider === "antigravity_cli") &&
+            (settings.llm_provider === "codex_cli" ||
+              settings.llm_provider === "antigravity_cli" ||
+              settings.llm_provider === "doubao_cli") &&
             !autoQuotaFetchedRef.current
           ) {
             autoQuotaFetchedRef.current = true;
@@ -518,7 +522,10 @@ export default function App() {
   const handleQuickSwitchModel = async (modelId: string) => {
     if (!modelSettings || switchingModel) return;
     const provider = modelSettings.llm_provider || "api";
-    const isCli = provider === "codex_cli" || provider === "antigravity_cli";
+    const isCli =
+      provider === "codex_cli" ||
+      provider === "antigravity_cli" ||
+      provider === "doubao_cli";
     setSwitchingModel(true);
     try {
       const updated = await api.saveSettings(
@@ -544,7 +551,9 @@ export default function App() {
         notify(
           provider === "codex_cli"
             ? "已恢复跟随 Codex CLI 默认模型"
-            : "已恢复跟随 Antigravity CLI 默认模型"
+            : provider === "doubao_cli"
+              ? "已恢复跟随豆包 CLI 默认模型"
+              : "已恢复跟随 Antigravity CLI 默认模型"
         );
       } else {
         notify(`已切换模型：${matched?.label || modelId}`);
@@ -672,7 +681,8 @@ export default function App() {
 
     const isUsingCli =
       modelSettings?.llm_provider === "codex_cli" ||
-      modelSettings?.llm_provider === "antigravity_cli";
+      modelSettings?.llm_provider === "antigravity_cli" ||
+      modelSettings?.llm_provider === "doubao_cli";
 
     try {
       await streamChat(
@@ -853,6 +863,7 @@ export default function App() {
             user={user}
             desktopMode={Boolean(health?.desktop_mode)}
             modelSettings={modelSettings}
+            availableModels={availableModels}
             cliQuotas={cliQuotas}
             loadingCliQuotas={loadingCliQuotas}
             onRefreshCliQuotas={(force) => void refreshCliQuotas(force)}
@@ -896,7 +907,9 @@ export default function App() {
           }
           if (
             next.cli_backends_enabled &&
-            (next.llm_provider === "codex_cli" || next.llm_provider === "antigravity_cli") &&
+            (next.llm_provider === "codex_cli" ||
+              next.llm_provider === "antigravity_cli" ||
+              next.llm_provider === "doubao_cli") &&
             !cliQuotas
           ) {
             void refreshCliQuotas(false);
@@ -905,6 +918,8 @@ export default function App() {
             notify("已切换为本地 Codex CLI 模式，可以开始写作");
           } else if (next.llm_provider === "antigravity_cli") {
             notify("已切换为本地 Antigravity CLI 模式，可以开始写作");
+          } else if (next.llm_provider === "doubao_cli") {
+            notify("已切换为本地豆包 CLI 模式，可以开始写作");
           } else if (next.has_effective_backend ?? next.has_effective_api_key) {
             notify(`已保存模型配置（${next.llm_model}），可以开始正式写作`);
           } else {
@@ -1320,7 +1335,8 @@ export default function App() {
                         onOpenSettings={() => {
                           setSettingsInitialTab(
                             modelSettings.llm_provider === "codex_cli" ||
-                              modelSettings.llm_provider === "antigravity_cli"
+                              modelSettings.llm_provider === "antigravity_cli" ||
+                              modelSettings.llm_provider === "doubao_cli"
                               ? "cli"
                               : "api"
                           );
@@ -1333,6 +1349,7 @@ export default function App() {
                 <div className="flex shrink-0 items-center gap-2">
                   {modelSettings?.llm_provider !== "codex_cli" &&
                     modelSettings?.llm_provider !== "antigravity_cli" &&
+                    modelSettings?.llm_provider !== "doubao_cli" &&
                     (modelSettings?.has_effective_backend ?? modelSettings?.has_effective_api_key) && (
                       <ReasoningEffortSlider
                         value={reasoningEffort}
