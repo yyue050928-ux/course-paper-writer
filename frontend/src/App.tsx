@@ -12,6 +12,7 @@ import {
   PanelRightClose,
   PanelRightOpen,
   Paperclip,
+  ShieldCheck,
   SlidersHorizontal,
   Sparkles,
   Square,
@@ -96,7 +97,7 @@ function getStarterCards(discipline: DisciplineType): StarterCardSpec[] {
         desc: "去空心抒情与 AI 套话 · 12 轴一致性对账 · 直出可编辑 16:9 答辩 PPT",
         prompt: "请加载 anti_defensive_polish 与 polish_and_defense，帮我润色文史哲法课程论文初稿并规划一份简洁克制的课堂展示 PPT。",
         icon: Cpu,
-        accent: "from-stone-500/15 to-stone-400/10 text-stone-700 ring-stone-300/80",
+        accent: "from-claude-500/15 to-orange-500/10 text-claude-700 ring-claude-200/80",
       },
     ];
   }
@@ -124,7 +125,7 @@ function getStarterCards(discipline: DisciplineType): StarterCardSpec[] {
         desc: "AHP/TOPSIS/博弈/优化多模型对比 · 灵敏度检验与可落地管理对策",
         prompt: "我正在做经管类综合评价/运筹决策课程设计（学科：经管社科），请加载 math_modeling 帮我完成问题拆解、多模型对比选型与求解方案规划。",
         icon: Cpu,
-        accent: "from-stone-500/15 to-stone-400/10 text-stone-700 ring-stone-300/80",
+        accent: "from-claude-500/15 to-orange-500/10 text-claude-700 ring-claude-200/80",
       },
     ];
   }
@@ -153,7 +154,7 @@ function getStarterCards(discipline: DisciplineType): StarterCardSpec[] {
         desc: "12 类问题拆解 · 精确/启发式多模型决策矩阵 · 灵敏度检验与四轮终审",
         prompt: "我正在做理科数值仿真/数学建模大作业（学科：理科），请加载 math_modeling 先帮我拆解子问题并对比候选求解模型。",
         icon: Cpu,
-        accent: "from-stone-500/15 to-stone-400/10 text-stone-700 ring-stone-300/80",
+        accent: "from-claude-500/15 to-orange-500/10 text-claude-700 ring-claude-200/80",
       },
     ];
   }
@@ -181,7 +182,7 @@ function getStarterCards(discipline: DisciplineType): StarterCardSpec[] {
       desc: "源码/SQL 语义锚定 · 多方案选型对比 · 学术架构示意图与需求↔测试闭环",
       prompt: "我正在做《数据库系统原理》课程设计，题目是高校实验室设备预约管理系统（MySQL + Spring Boot + Vue），请先帮我规划 6000 字报告大纲、技术选型对比和总体架构图。",
       icon: Cpu,
-      accent: "from-stone-500/15 to-stone-400/10 text-stone-700 ring-stone-300/80",
+      accent: "from-claude-500/15 to-orange-500/10 text-claude-700 ring-claude-200/80",
     },
   ];
 }
@@ -981,30 +982,6 @@ export default function App() {
           </div>
 
           <div className="flex shrink-0 items-center gap-2">
-            {/* Codex-style Approval Mode Segmented Control */}
-            <div className="flex shrink-0 items-center rounded-xl bg-stone-100/80 p-0.5 text-[11px] font-medium ring-1 ring-stone-200/80">
-              {(
-                [
-                  { mode: "strict", label: "逐步确认" },
-                  { mode: "confirm", label: "平衡审批" },
-                  { mode: "auto", label: "自动模式" },
-                ] as const
-              ).map((item) => (
-                <button
-                  key={item.mode}
-                  type="button"
-                  onClick={() => void handleModeChange(item.mode)}
-                  className={`whitespace-nowrap rounded-lg px-2.5 py-1 transition ${
-                    approvalMode === item.mode
-                      ? "bg-white text-claude-700 shadow-2xs"
-                      : "text-stone-500 hover:text-stone-800"
-                  }`}
-                >
-                  {item.label}
-                </button>
-              ))}
-            </div>
-
             <button
               type="button"
               onClick={() => setShowInspector((v) => !v)}
@@ -1262,7 +1239,7 @@ export default function App() {
         </div>
 
         {/* Floating Bottom Composer */}
-        <div className="relative z-20 shrink-0 px-6 pb-5 pt-2">
+        <div className="relative z-20 shrink-0 px-6 pb-3.5 pt-2">
           <div className="mx-auto max-w-[780px]">
             {files.length > 0 && (
               <div className="mb-2 flex flex-wrap items-center gap-1.5 px-1">
@@ -1389,6 +1366,53 @@ export default function App() {
                   )}
                 </div>
               </div>
+            </div>
+
+            {/* Codex-style Approval Mode Bar below Composer */}
+            <div className="mt-2 flex flex-wrap items-center justify-between gap-2 px-1 text-[11px]">
+              <div
+                className="inline-flex items-center gap-1"
+                role="radiogroup"
+                aria-label="执行审批模式"
+              >
+                <span className="mr-0.5 inline-flex items-center gap-1 text-stone-400">
+                  <ShieldCheck className="h-3.5 w-3.5 text-claude-500/85" />
+                </span>
+                {(
+                  [
+                    { mode: "strict", label: "逐步确认", hint: "每阶段操作前均暂停确认" },
+                    { mode: "confirm", label: "平衡审批", hint: "大纲拍板与关键节点暂停确认" },
+                    { mode: "auto", label: "自动模式", hint: "全流程自动推进，仅遇阻时暂停" },
+                  ] as const
+                ).map((item) => {
+                  const active = approvalMode === item.mode;
+                  return (
+                    <button
+                      key={item.mode}
+                      type="button"
+                      role="radio"
+                      aria-checked={active}
+                      title={item.hint}
+                      onClick={() => void handleModeChange(item.mode)}
+                      className={`whitespace-nowrap rounded-lg px-2 py-0.5 font-medium transition ${
+                        active
+                          ? "bg-white/90 text-claude-700 ring-1 ring-claude-200/80 shadow-2xs"
+                          : "text-stone-400 hover:bg-stone-100/85 hover:text-stone-700"
+                      }`}
+                    >
+                      {item.label}
+                    </button>
+                  );
+                })}
+              </div>
+
+              <span className="hidden truncate text-[10.5px] text-stone-400 sm:inline">
+                {approvalMode === "strict"
+                  ? "每阶段操作前均暂停确认"
+                  : approvalMode === "auto"
+                    ? "全流程自动推进，仅遇阻时暂停"
+                    : "大纲拍板与关键节点暂停确认"}
+              </span>
             </div>
           </div>
         </div>
