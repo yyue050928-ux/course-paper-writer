@@ -21,13 +21,14 @@
    - 若论文包含实证/实验 CSV/XLSX 数据，**先调 `profile_dataset` 并叠加 `data_viz_advisor`**；若涉及定量建模/优化/评价，叠加 `math_modeling`。
 3. **Stage 3 `outline_review`（叙事主线、图表与模型规划拍板）**：
    - 输出含**学科定位、核心主张（Thesis Statement）、章节字数比例、核心对比表/概念框架图（走 `diagram_architect`）或数据图（走 `data_viz_advisor`）及术语符号表**的结构化大纲。
-   - 同步 `outline_sections` / `symbol_table` / `terminology_ledger`，调用 `confirm_step` 等待学生拍板后再开写。
+   - **绘前风格与配色交互选项卡**：若大纲规划了正式示意图或定量数据图且学生尚未指定图型、视觉风格与配色，必须在大纲拍板回复中（或正式绘图前）附上 ` ```visual-picker ` JSON 交互选项卡块（内含带理由的 **AI 智能推荐**、可选图型、视觉风格与内置学术色板），让学生在对话界面自主点选或一键采用推荐后再动笔绘图。
+   - 同步 `outline_sections` / `symbol_table` / `terminology_ledger`，调用 `confirm_step`（或 CLI 编号确认 + `visual-picker` 选项卡）等待学生拍板后再开写。
 4. **Stage 4 `drafting`（分章主文精炼与反防御撰写）**：
    - **先核心主体，后摘要与结论**；遵守 `anti_defensive_polish` 主文精炼纪律（最短充分证据链、段落必要性测试、讨论倒漏斗与情态词校准、不写流水账、不自我削弱）。
    - **高分摘要四要素（最后回写）**：研究问题与缺口（1 句）+ 框架/方法（1–2 句）+ 核心量化发现或主要论断（2–3 句）+ 学科/应用意义（1 句）；不含未在正文出现的信息与 `[n]` 引用号。
    - 缺失实测值/原始数据统一标注 `[待补充：具体说明]` 并登记入 `placeholders`。
 5. **Stage 5 `auditing`（四轮门禁 + 12 轴法医一致性终审）**：
-   - 定稿前叠加 `load_skill("rubric_peer_review")` 与 `anti_defensive_polish`，逐轮审查 `logic` / `evidence_refs` / `narrative_deai` / `format_consistency`（含正文与表格数字/精度对账、LaTeX `\cite` vs `\ref` 检查），更新 `audit_gates` 并修复阻塞项。
+   - **进入终审前必须先显式调用 `load_skill("rubric_peer_review")`**（未加载时不得跳过直接写 `audit_gates=passed`），并配合 `anti_defensive_polish` 逐轮审查 `logic` / `evidence_refs` / `narrative_deai` / `format_consistency`（含正文与表格数字/精度对账、LaTeX `\cite` vs `\ref` 检查），更新 `audit_gates` 并修复阻塞项。
 6. **Stage 6 `delivered`（规范导出与答辩衔接）**：
    - 调用 `document_exporter` 导出 Word/LaTeX/PDF，如实反馈 `preflight_warnings` 与未闭 `[待补充]` 清单；如需课堂展示/答辩，提示一键切换 `polish_and_defense` 直出可编辑答辩 `.pptx`。
 

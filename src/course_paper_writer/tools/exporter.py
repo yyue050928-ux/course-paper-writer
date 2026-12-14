@@ -1,7 +1,9 @@
-"""Document exporter supporting .docx, .tex, and .pdf with overwrite protection."""
+"""Document exporter supporting .docx, .tex, and .pdf with overwrite protection, images & LaTeX math."""
 
 from __future__ import annotations
 
+import io
+import os
 import re
 import shutil
 import subprocess
@@ -21,26 +23,439 @@ def _resolve_output_path(output_path: str, exports_dir: Path) -> Path:
     return target
 
 
-def _load_markdown_content(source_markdown: str, allowed_roots: list[Path]) -> str:
+def _load_markdown_content(source_markdown: str, allowed_roots: list[Path]) -> tuple[str, Path | None]:
     stripped = source_markdown.strip()
     if "\n" not in stripped and stripped.lower().endswith(".md"):
         for root in allowed_roots:
             cand = (root / stripped).resolve()
             if cand.is_file():
-                return cand.read_text(encoding="utf-8")
-    return source_markdown
+                return cand.read_text(encoding="utf-8"), cand.parent
+            by_name = (root / Path(stripped).name).resolve()
+            if by_name.is_file():
+                return by_name.read_text(encoding="utf-8"), by_name.parent
+    return source_markdown, None
 
 
-def _export_docx_native(markdown_text: str, out_path: Path, template_path: Path | None) -> None:
-    from docx import Document
+_LATEX_SYMBOL_MAP: dict[str, str] = {
+    r"\alpha": "α",
+    r"\beta": "β",
+    r"\gamma": "γ",
+    r"\delta": "δ",
+    r"\epsilon": "ε",
+    r"\varepsilon": "ε",
+    r"\zeta": "ζ",
+    r"\eta": "η",
+    r"\theta": "θ",
+    r"\vartheta": "ϑ",
+    r"\iota": "ι",
+    r"\kappa": "κ",
+    r"\lambda": "λ",
+    r"\mu": "μ",
+    r"\nu": "ν",
+    r"\xi": "ξ",
+    r"\pi": "π",
+    r"\rho": "ρ",
+    r"\sigma": "σ",
+    r"\tau": "τ",
+    r"\upsilon": "υ",
+    r"\phi": "φ",
+    r"\varphi": "φ",
+    r"\chi": "χ",
+    r"\psi": "ψ",
+    r"\omega": "ω",
+    r"\Gamma": "Γ",
+    r"\Delta": "Δ",
+    r"\Theta": "Θ",
+    r"\Lambda": "Λ",
+    r"\Xi": "Ξ",
+    r"\Pi": "Π",
+    r"\Sigma": "Σ",
+    r"\Phi": "Φ",
+    r"\Psi": "Ψ",
+    r"\Omega": "Ω",
+    r"\sum": "∑",
+    r"\prod": "∏",
+    r"\int": "∫",
+    r"\partial": "∂",
+    r"\nabla": "∇",
+    r"\infty": "∞",
+    r"\pm": "±",
+    r"\mp": "∓",
+    r"\times": "×",
+    r"\cdot": "·",
+    r"\div": "÷",
+    r"\leq": "≤",
+    r"\le": "≤",
+    r"\geq": "≥",
+    r"\ge": "≥",
+    r"\neq": "≠",
+    r"\ne": "≠",
+    r"\approx": "≈",
+    r"\equiv": "≡",
+    r"\sim": "∼",
+    r"\propto": "∝",
+    r"\to": "→",
+    r"\rightarrow": "→",
+    r"\leftarrow": "←",
+    r"\leftrightarrow": "↔",
+    r"\Rightarrow": "⇒",
+    r"\Leftarrow": "⇐",
+    r"\Leftrightarrow": "⇔",
+    r"\in": "∈",
+    r"\notin": "∉",
+    r"\subset": "⊂",
+    r"\subseteq": "⊆",
+    r"\cup": "∪",
+    r"\cap": "∩",
+    r"\forall": "∀",
+    r"\exists": "∃",
+    r"\sqrt": "√",
+    r"\ldots": "…",
+    r"\cdots": "⋯",
+    r"\dots": "…",
+}
+
+_LATEX_SYMBOL_KEYS = sorted(_LATEX_SYMBOL_MAP.keys(), key=len, reverse=True)
+
+
+def _clean_latex_for_mathtext(expr: str) -> str:
+    """Normalize common LaTeX constructs for matplotlib mathtext compatibility."""
+    cleaned = expr.strip()
+    cleaned = re.sub(r"\\label\{[^}]*\}", "", cleaned)
+    cleaned = cleaned.replace(r"\dfrac", r"\frac").replace(r"\tfrac", r"\frac")
+    cleaned = cleaned.replace(r"\left", "").replace(r"\right", "")
+    cleaned = re.sub(r"\\text\{([^}]*)\}", r"\\mathrm{\1}", cleaned)
+    cleaned = re.sub(r"\\operatorname\{([^}]*)\}", r"\\mathrm{\1}", cleaned)
+    cleaned = cleaned.replace(r"\,", " ").replace(r"\;", " ").replace(r"\!", "")
+    cleaned = " ".join(cleaned.splitlines()).strip()
+    return cleaned
+
+
+def _latex_to_unicode_text(expr: str) -> str:
+    """Best-effort readable Unicode conversion for fallback display math or inline math."""
+    s = _clean_latex_for_mathtext(expr)
+    # Replace simple \frac{a}{b} -> (a)/(b) or a/b
+    for _ in range(4):
+        m = re.search(r"\\frac\{([^{}]+)\}\{([^{}]+)\}", s)
+        if not m:
+            break
+        num, den = m.group(1).strip(), m.group(2).strip()
+        num_s = num if len(num) <= 3 and " " not in num else f"({num})"
+        den_s = den if len(den) <= 3 and " " not in den else f"({den})"
+        s = s[: m.start()] + f"{num_s}/{den_s}" + s[m.end() :]
+    s = re.sub(r"\\mathrm\{([^}]*)\}", r"\1", s)
+    s = re.sub(r"\\mathbf\{([^}]*)\}", r"\1", s)
+    s = re.sub(r"\\bar\{([^}]*)\}", r"\1̄", s)
+    s = re.sub(r"\\hat\{([^}]*)\}", r"\1̂", s)
+    for k in _LATEX_SYMBOL_KEYS:
+        s = re.sub(re.escape(k) + r"(?![A-Za-z])", _LATEX_SYMBOL_MAP[k], s)
+    return s
+
+
+def _render_latex_block_png(expr: str) -> tuple[bytes, float, float] | None:
+    """Render block LaTeX equation into high-DPI PNG bytes with (width_inches, height_inches)."""
+    cleaned = _clean_latex_for_mathtext(expr)
+    if not cleaned:
+        return None
+    try:
+        import matplotlib
+
+        matplotlib.use("Agg")
+        import matplotlib.pyplot as plt
+    except Exception:
+        return None
+
+    fig = None
+    try:
+        prev_fontset = plt.rcParams.get("mathtext.fontset", "dejavusans")
+        plt.rcParams["mathtext.fontset"] = "stix"
+        fig = plt.figure(figsize=(0.01, 0.01), dpi=300)
+        fig.patch.set_facecolor("white")
+        fig.text(0.5, 0.5, f"${cleaned}$", fontsize=13.5, ha="center", va="center", color="#111111")
+        buf = io.BytesIO()
+        fig.savefig(buf, format="png", dpi=300, bbox_inches="tight", pad_inches=0.06, facecolor="white")
+        png_bytes = buf.getvalue()
+        plt.rcParams["mathtext.fontset"] = prev_fontset
+    except Exception:
+        return None
+    finally:
+        if fig is not None:
+            try:
+                plt.close(fig)
+            except Exception:
+                pass
+
+    # Extract pixel dimensions from PNG IHDR header (bytes 16..24) without requiring Pillow
+    if len(png_bytes) >= 24 and png_bytes[:8] == b"\x89PNG\r\n\x1a\n":
+        w_px = int.from_bytes(png_bytes[16:20], "big")
+        h_px = int.from_bytes(png_bytes[20:24], "big")
+        if w_px > 0 and h_px > 0:
+            # Render at 300 DPI -> slightly scale to match 11pt academic Word typography
+            w_in = w_px / 300.0
+            h_in = h_px / 300.0
+            max_w = 5.4
+            if w_in > max_w:
+                scale = max_w / w_in
+                w_in *= scale
+                h_in *= scale
+            return png_bytes, w_in, h_in
+    return png_bytes, 3.2, 0.6
+
+
+def _set_run_font(run: Any, *, east_asia: str = "宋体", ascii_font: str = "Times New Roman") -> None:
     from docx.oxml.ns import qn
+
+    run.font.name = ascii_font
+    rpr = run._element.get_or_add_rPr()
+    rfonts = rpr.get_or_add_rFonts()
+    rfonts.set(qn("w:eastAsia"), east_asia)
+
+
+def _append_inline_math_runs(paragraph: Any, expr: str) -> None:
+    """Render inline LaTeX math into native Word italic variables, Unicode symbols, and true sub/superscripts."""
+    text = _latex_to_unicode_text(expr)
+    i = 0
+    n = len(text)
+    while i < n:
+        ch = text[i]
+        if ch in ("_", "^") and i + 1 < n:
+            is_sub = ch == "_"
+            if text[i + 1] == "{":
+                close = text.find("}", i + 2)
+                if close > i + 1:
+                    script_txt = text[i + 2 : close]
+                    i = close + 1
+                else:
+                    script_txt = text[i + 1]
+                    i += 2
+            else:
+                script_txt = text[i + 1]
+                i += 2
+            run = paragraph.add_run(script_txt)
+            _set_run_font(run, ascii_font="Cambria Math")
+            if is_sub:
+                run.font.subscript = True
+            else:
+                run.font.superscript = True
+            if script_txt.isalpha() and len(script_txt) == 1:
+                run.italic = True
+            continue
+        if ch in ("{", "}"):
+            i += 1
+            continue
+        # Collect contiguous ASCII letters or non-script characters
+        if ch.isascii() and ch.isalpha():
+            j = i + 1
+            while j < n and text[j].isascii() and text[j].isalpha():
+                j += 1
+            word = text[i:j]
+            run = paragraph.add_run(word)
+            _set_run_font(run, ascii_font="Cambria Math")
+            # Single-letter math variables are italicized; multi-letter functions (sin, log, max) stay upright
+            if len(word) == 1:
+                run.italic = True
+            i = j
+            continue
+        j = i + 1
+        while j < n and text[j] not in ("_", "^", "{", "}") and not (text[j].isascii() and text[j].isalpha()):
+            j += 1
+        run = paragraph.add_run(text[i:j])
+        _set_run_font(run, ascii_font="Cambria Math")
+        i = j
+
+
+_INLINE_TOKEN_RE = re.compile(
+    r"(\\\(.+?\\\)|(?<!\$)\$(?!\$)(?:\\\$|[^$\n])+?\$(?!\$)|"
+    r"<sup>.*?</sup>|\*\*[^*]+\*\*|`[^`]+`|\*[^*\n]+\*)"
+)
+
+
+def _append_rich_runs(paragraph: Any, text: str, *, default_bold: bool = False) -> None:
+    """Append Markdown bold/italic/code/sup and inline LaTeX math runs to a python-docx paragraph."""
     from docx.shared import Pt
 
+    pos = 0
+    for m in _INLINE_TOKEN_RE.finditer(text):
+        if m.start() > pos:
+            r = paragraph.add_run(text[pos : m.start()])
+            _set_run_font(r)
+            if default_bold:
+                r.bold = True
+        tok = m.group(0)
+        if tok.startswith(r"\(") and tok.endswith(r"\)"):
+            _append_inline_math_runs(paragraph, tok[2:-2])
+        elif tok.startswith("$") and tok.endswith("$") and len(tok) >= 3:
+            _append_inline_math_runs(paragraph, tok[1:-1])
+        elif tok.startswith("<sup>") and tok.endswith("</sup>"):
+            r = paragraph.add_run(tok[5:-6])
+            _set_run_font(r)
+            r.font.superscript = True
+            if default_bold:
+                r.bold = True
+        elif tok.startswith("**") and tok.endswith("**") and len(tok) > 4:
+            _append_rich_runs(paragraph, tok[2:-2], default_bold=True)
+        elif tok.startswith("`") and tok.endswith("`") and len(tok) > 2:
+            r = paragraph.add_run(tok[1:-1])
+            _set_run_font(r, ascii_font="Consolas")
+            r.font.size = Pt(9.5)
+            if default_bold:
+                r.bold = True
+        elif tok.startswith("*") and tok.endswith("*") and len(tok) > 2:
+            r = paragraph.add_run(tok[1:-1])
+            _set_run_font(r)
+            r.italic = True
+            if default_bold:
+                r.bold = True
+        else:
+            r = paragraph.add_run(tok)
+            _set_run_font(r)
+            if default_bold:
+                r.bold = True
+        pos = m.end()
+    if pos < len(text):
+        r = paragraph.add_run(text[pos:])
+        _set_run_font(r)
+        if default_bold:
+            r.bold = True
+
+
+def _resolve_image_path(raw_src: str, search_roots: list[Path]) -> Path | None:
+    """Resolve a Markdown image path inside allowed session roots, falling back from .svg to sibling .png."""
+    src = raw_src.strip().strip("<>").strip()
+    if not src or re.match(r"^(?:https?|data|blob):", src, re.IGNORECASE):
+        return None
+    src_path = Path(src)
+    candidates: list[Path] = []
+    if src_path.is_absolute():
+        candidates.append(src_path)
+    for root in search_roots:
+        candidates.append((root / src_path).resolve())
+        candidates.append((root / src_path.name).resolve())
+
+    allowed_resolved = [r.resolve() for r in search_roots if r.exists()]
+    for cand in candidates:
+        # Ensure resolved candidate sits under an allowed root
+        if allowed_resolved and not any(
+            cand == root or root in cand.parents for root in allowed_resolved
+        ):
+            continue
+        if cand.is_file():
+            if cand.suffix.lower() == ".svg":
+                png_sibling = cand.with_suffix(".png")
+                if png_sibling.is_file():
+                    return png_sibling
+                continue
+            if cand.suffix.lower() in {".png", ".jpg", ".jpeg", ".bmp", ".gif", ".tiff", ".webp"}:
+                return cand
+    return None
+
+
+def _style_three_line_table(table: Any) -> None:
+    """Apply clean academic three-line table borders (1.5pt top/bottom, 0.75pt header divider, no vertical lines)."""
+    from docx.oxml import OxmlElement
+    from docx.oxml.ns import qn
+
+    tbl_pr = table._tbl.tblPr
+    borders = tbl_pr.first_child_found_in("w:tblBorders")
+    if borders is not None:
+        tbl_pr.remove(borders)
+    borders = OxmlElement("w:tblBorders")
+    spec = {
+        "top": ("single", "12", "222222"),
+        "bottom": ("single", "12", "222222"),
+        "left": ("none", "0", "auto"),
+        "right": ("none", "0", "auto"),
+        "insideH": ("none", "0", "auto"),
+        "insideV": ("none", "0", "auto"),
+    }
+    for edge, (val, sz, color) in spec.items():
+        el = OxmlElement(f"w:{edge}")
+        el.set(qn("w:val"), val)
+        if val != "none":
+            el.set(qn("w:sz"), sz)
+            el.set(qn("w:space"), "0")
+            el.set(qn("w:color"), color)
+        borders.append(el)
+    tbl_pr.append(borders)
+
+    # Header bottom rule (0.75pt)
+    if len(table.rows) >= 1:
+        for cell in table.rows[0].cells:
+            tc_pr = cell._tc.get_or_add_tcPr()
+            tc_borders = OxmlElement("w:tcBorders")
+            bottom = OxmlElement("w:bottom")
+            bottom.set(qn("w:val"), "single")
+            bottom.set(qn("w:sz"), "6")
+            bottom.set(qn("w:space"), "0")
+            bottom.set(qn("w:color"), "444444")
+            tc_borders.append(bottom)
+            tc_pr.append(tc_borders)
+
+
+def _add_equation_block(doc: Any, latex_expr: str) -> None:
+    """Insert a centered block equation (high-DPI matplotlib PNG with readable Unicode fallback)."""
+    from docx.enum.text import WD_ALIGN_PARAGRAPH
+    from docx.shared import Inches, Pt
+
+    cleaned = latex_expr.strip()
+    if not cleaned:
+        return
+    tag_match = re.search(r"\\tag\{([^}]+)\}\s*$", cleaned)
+    eq_tag = ""
+    if tag_match:
+        eq_tag = f"({tag_match.group(1).strip()})"
+        cleaned = cleaned[: tag_match.start()].strip()
+
+    rendered = _render_latex_block_png(cleaned)
+    p = doc.add_paragraph()
+    p.alignment = WD_ALIGN_PARAGRAPH.CENTER
+    p.paragraph_format.space_before = Pt(6)
+    p.paragraph_format.space_after = Pt(6)
+    if rendered is not None:
+        png_bytes, w_in, _ = rendered
+        run = p.add_run()
+        run.add_picture(io.BytesIO(png_bytes), width=Inches(w_in))
+        if eq_tag:
+            tag_run = p.add_run(f"    {eq_tag}")
+            _set_run_font(tag_run)
+            tag_run.font.size = Pt(10.5)
+    else:
+        _append_inline_math_runs(p, cleaned)
+        if eq_tag:
+            tag_run = p.add_run(f"    {eq_tag}")
+            _set_run_font(tag_run)
+
+
+def _export_docx_native(
+    markdown_text: str,
+    out_path: Path,
+    template_path: Path | None,
+    *,
+    search_roots: list[Path] | None = None,
+) -> None:
+    from docx import Document
+    from docx.enum.text import WD_ALIGN_PARAGRAPH
+    from docx.oxml.ns import qn
+    from docx.shared import Cm, Inches, Pt
+
     doc = Document(str(template_path)) if template_path and template_path.is_file() else Document()
+    roots = list(search_roots or [])
+
+    # Standard A4 layout if starting from blank document
+    if not (template_path and template_path.is_file()):
+        for sec in doc.sections:
+            sec.page_width = Cm(21.0)
+            sec.page_height = Cm(29.7)
+            sec.top_margin = Cm(2.54)
+            sec.bottom_margin = Cm(2.54)
+            sec.left_margin = Cm(2.54)
+            sec.right_margin = Cm(2.54)
 
     normal = doc.styles["Normal"]
     normal.font.name = "Times New Roman"
-    normal.font.size = Pt(11)
+    normal.font.size = Pt(10.5)
+    normal.paragraph_format.line_spacing = 1.25
+    normal.paragraph_format.space_after = Pt(4)
     rpr = normal._element.get_or_add_rPr()
     rfonts = rpr.get_or_add_rFonts()
     rfonts.set(qn("w:eastAsia"), "宋体")
@@ -52,12 +467,14 @@ def _export_docx_native(markdown_text: str, out_path: Path, template_path: Path 
 
     while i < len(lines):
         line = lines[i]
-        if line.strip().startswith("```"):
+        stripped = line.strip()
+
+        if stripped.startswith("```"):
             if in_code:
                 p = doc.add_paragraph("\n".join(code_buf))
                 for run in p.runs:
                     run.font.name = "Consolas"
-                    run.font.size = Pt(9.5)
+                    run.font.size = Pt(9.0)
                 code_buf.clear()
                 in_code = False
             else:
@@ -70,12 +487,64 @@ def _export_docx_native(markdown_text: str, out_path: Path, template_path: Path 
             i += 1
             continue
 
-        stripped = line.strip()
         if not stripped:
             i += 1
             continue
 
-        # Markdown table block
+        # Horizontal rule
+        if re.match(r"^[-*_]{3,}$", stripped):
+            i += 1
+            continue
+
+        # Block display math: \[ ... \] or $$ ... $$ (single-line or multi-line)
+        if stripped.startswith(r"\[") or stripped.startswith("$$"):
+            is_dollar = stripped.startswith("$$")
+            close_tok = "$$" if is_dollar else r"\]"
+            open_len = 2
+            rest = stripped[open_len:]
+            if rest.endswith(close_tok) and len(rest) >= len(close_tok):
+                eq_body = rest[: -len(close_tok)].strip()
+                _add_equation_block(doc, eq_body)
+                i += 1
+                continue
+            eq_lines = [rest] if rest else []
+            i += 1
+            while i < len(lines):
+                cur = lines[i].strip()
+                if cur.endswith(close_tok):
+                    before = cur[: -len(close_tok)].strip()
+                    if before:
+                        eq_lines.append(before)
+                    i += 1
+                    break
+                eq_lines.append(cur)
+                i += 1
+            _add_equation_block(doc, "\n".join(eq_lines))
+            continue
+
+        # Standalone Markdown image: ![alt](path)
+        img_match = re.match(r"^!\[([^\]]*)\]\(([^)]+)\)\s*$", stripped)
+        if img_match:
+            alt_text = img_match.group(1).strip()
+            img_src = img_match.group(2).strip()
+            resolved = _resolve_image_path(img_src, roots)
+            if resolved is not None:
+                p = doc.add_paragraph()
+                p.alignment = WD_ALIGN_PARAGRAPH.CENTER
+                p.paragraph_format.space_before = Pt(6)
+                p.paragraph_format.space_after = Pt(4)
+                run = p.add_run()
+                run.add_picture(str(resolved), width=Inches(5.6))
+            else:
+                p = doc.add_paragraph()
+                p.alignment = WD_ALIGN_PARAGRAPH.CENTER
+                r = p.add_run(f"[图片未找到：{alt_text or img_src}]")
+                _set_run_font(r)
+                r.italic = True
+            i += 1
+            continue
+
+        # Markdown table block -> academic three-line table
         if stripped.startswith("|") and i + 1 < len(lines) and re.match(r"^\|\s*[-:]+", lines[i + 1].strip()):
             tbl_rows: list[list[str]] = []
             while i < len(lines) and lines[i].strip().startswith("|"):
@@ -86,48 +555,55 @@ def _export_docx_native(markdown_text: str, out_path: Path, template_path: Path 
             if tbl_rows:
                 cols = max(len(r) for r in tbl_rows)
                 table = doc.add_table(rows=len(tbl_rows), cols=cols)
-                table.style = "Table Grid"
+                _style_three_line_table(table)
                 for r_idx, row in enumerate(tbl_rows):
                     for c_idx in range(cols):
                         val = row[c_idx] if c_idx < len(row) else ""
                         cell = table.cell(r_idx, c_idx)
-                        cell.text = val
+                        cell.text = ""
+                        p = cell.paragraphs[0]
+                        p.paragraph_format.space_before = Pt(2)
+                        p.paragraph_format.space_after = Pt(2)
                         if r_idx == 0:
-                            for p in cell.paragraphs:
-                                for run in p.runs:
-                                    run.bold = True
+                            p.alignment = WD_ALIGN_PARAGRAPH.CENTER
+                            _append_rich_runs(p, val, default_bold=True)
+                        else:
+                            _append_rich_runs(p, val, default_bold=False)
+                        for run in p.runs:
+                            run.font.size = Pt(9.5)
             continue
 
         heading_match = re.match(r"^(#{1,4})\s+(.*)$", stripped)
         if heading_match:
             level = min(len(heading_match.group(1)), 4)
-            doc.add_heading(heading_match.group(2).strip(), level=level)
+            h = doc.add_heading("", level=level)
+            _append_rich_runs(h, heading_match.group(2).strip(), default_bold=True)
+            for run in h.runs:
+                _set_run_font(run, east_asia="黑体" if level <= 2 else "宋体")
             i += 1
             continue
 
         bullet_match = re.match(r"^[-*]\s+(.*)$", stripped)
         if bullet_match:
-            doc.add_paragraph(re.sub(r"\*\*(.*?)\*\*", r"\1", bullet_match.group(1)), style="List Bullet")
+            p = doc.add_paragraph(style="List Bullet")
+            _append_rich_runs(p, bullet_match.group(1))
             i += 1
             continue
 
         num_match = re.match(r"^\d+\.\s+(.*)$", stripped)
         if num_match:
-            doc.add_paragraph(re.sub(r"\*\*(.*?)\*\*", r"\1", num_match.group(1)), style="List Number")
+            p = doc.add_paragraph(style="List Number")
+            _append_rich_runs(p, num_match.group(1))
             i += 1
             continue
 
-        # Regular paragraph with simple **bold** inline spans
+        # Caption-like bold centered lines (e.g. **图 1 ...** or **表 1 ...**)
         p = doc.add_paragraph()
-        tokens = re.split(r"(\*\*.*?\*\*)", stripped)
-        for tok in tokens:
-            if not tok:
-                continue
-            if tok.startswith("**") and tok.endswith("**") and len(tok) > 4:
-                run = p.add_run(tok[2:-2])
-                run.bold = True
-            else:
-                p.add_run(tok)
+        if re.match(r"^\*\*(?:图|表)\s*\d+", stripped):
+            p.alignment = WD_ALIGN_PARAGRAPH.CENTER
+            p.paragraph_format.space_before = Pt(4)
+            p.paragraph_format.space_after = Pt(6)
+        _append_rich_runs(p, stripped)
         i += 1
 
     doc.save(str(out_path))
@@ -235,7 +711,14 @@ def export_document(
             ),
         }
 
-    md_text = _load_markdown_content(source_markdown, allowed_roots)
+    md_text, source_dir = _load_markdown_content(source_markdown, allowed_roots)
+    resource_roots: list[Path] = []
+    if source_dir is not None:
+        resource_roots.append(source_dir)
+    for r in allowed_roots:
+        if r not in resource_roots:
+            resource_roots.append(r)
+
     preflight_warnings = run_export_preflight(md_text, target_format)
     tpl = Path(template_path).resolve() if template_path else None
     pandoc_bin = shutil.which("pandoc")
@@ -270,6 +753,9 @@ def export_document(
     if target_format == "docx":
         if pandoc_bin:
             cmd = [pandoc_bin, "-f", "markdown", "-t", "docx", "-o", str(out_path)]
+            existing_roots = [str(r) for r in resource_roots if r.is_dir()]
+            if existing_roots:
+                cmd.extend(["--resource-path", os.pathsep.join(existing_roots)])
             if tpl and tpl.is_file():
                 cmd.extend(["--reference-doc", str(tpl)])
             proc = subprocess.run(cmd, input=md_text, text=True, encoding="utf-8", capture_output=True, check=False)
@@ -282,7 +768,7 @@ def export_document(
                     "preflight_warnings": preflight_warnings,
                 }
         try:
-            _export_docx_native(md_text, out_path, tpl)
+            _export_docx_native(md_text, out_path, tpl, search_roots=resource_roots)
             return {
                 "ok": True,
                 "engine": "python-docx",

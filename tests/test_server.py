@@ -305,6 +305,33 @@ def test_sse_streaming_with_interactive_approval(server_settings: Settings) -> N
                     headers=headers,
                 )
                 assert rename_blank.status_code == 422
+
+                # Scenario endpoint updates primary scenario & loaded_skills cleanly
+                scen_ok = await client.patch(
+                    f"/api/sessions/{sid}/scenario",
+                    json={"scenario": "course_design"},
+                    headers=headers,
+                )
+                assert scen_ok.status_code == 200
+                scen_state = scen_ok.json()["state"]
+                assert scen_state["scenario"] == "course_design"
+                assert "course_design" in scen_state["loaded_skills"]
+                assert "lab_report" not in scen_state["loaded_skills"]
+
+                scen_clear = await client.patch(
+                    f"/api/sessions/{sid}/scenario",
+                    json={"scenario": None},
+                    headers=headers,
+                )
+                assert scen_clear.status_code == 200
+                assert scen_clear.json()["state"]["scenario"] is None
+
+                scen_bad = await client.patch(
+                    f"/api/sessions/{sid}/scenario",
+                    json={"scenario": "invalid_scenario"},
+                    headers=headers,
+                )
+                assert scen_bad.status_code == 422
         finally:
             server.should_exit = True
             await srv_task

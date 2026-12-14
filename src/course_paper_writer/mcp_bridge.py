@@ -256,6 +256,22 @@ async def _serve_stdio(server: CourseworkMCPServer) -> int:
     return 0
 
 
+def _append_tool_event(event: dict[str, Any]) -> None:
+    """Append a structured single-shot bridge event line when `CPW_TOOL_EVENT_LOG` is configured."""
+    log_path = os.getenv("CPW_TOOL_EVENT_LOG", "").strip()
+    if not log_path:
+        return
+    try:
+        target = Path(log_path)
+        target.parent.mkdir(parents=True, exist_ok=True)
+        line = json.dumps(event, ensure_ascii=False) + "\n"
+        with target.open("a", encoding="utf-8") as fh:
+            fh.write(line)
+            fh.flush()
+    except OSError:
+        pass
+
+
 async def _run_single_tool_call(
     server: CourseworkMCPServer,
     *,
@@ -268,8 +284,20 @@ async def _run_single_tool_call(
     Used by local official CLIs (e.g., Doubao CLI) that invoke local workspace commands
     without an external stdio MCP server hook.
     """
+    import uuid
+
     stdout_buf = sys.stdout.buffer
     clean_name = tool_name.strip()
+    call_id = uuid.uuid4().hex[:12]
+    _append_tool_event(
+        {
+            "event": "tool_start",
+            "call_id": call_id,
+            "tool": clean_name,
+            "args": arguments,
+        }
+    )
+
     if allowed_tools is not None and clean_name not in allowed_tools:
         payload = {
             "ok": False,
@@ -278,6 +306,14 @@ async def _run_single_tool_call(
                 "请先在回复中说明计划并等待学生确认，或提醒学生切换至平衡审批/自动模式。"
             ),
         }
+        _append_tool_event(
+            {
+                "event": "tool_end",
+                "call_id": call_id,
+                "tool": clean_name,
+                "result": payload,
+            }
+        )
         stdout_buf.write((json.dumps(payload, ensure_ascii=False) + "\n").encode("utf-8"))
         stdout_buf.flush()
         return 2
@@ -293,6 +329,14 @@ async def _run_single_tool_call(
     if not resp or "error" in resp:
         err_msg = (resp or {}).get("error", {}).get("message", "工具调用失败")
         payload = {"ok": False, "error": str(err_msg)}
+        _append_tool_event(
+            {
+                "event": "tool_end",
+                "call_id": call_id,
+                "tool": clean_name,
+                "result": payload,
+            }
+        )
         stdout_buf.write((json.dumps(payload, ensure_ascii=False) + "\n").encode("utf-8"))
         stdout_buf.flush()
         return 1
@@ -307,6 +351,20 @@ async def _run_single_tool_call(
                 break
     if not text_out:
         text_out = json.dumps({"ok": not bool(result.get("isError"))}, ensure_ascii=False)
+    try:
+        parsed_result: dict[str, Any] = json.loads(text_out)
+        if not isinstance(parsed_result, dict):
+            parsed_result = {"ok": not bool(result.get("isError")), "output": text_out[:1200]}
+    except json.JSONDecodeError:
+        parsed_result = {"ok": not bool(result.get("isError")), "output": text_out[:1200]}
+    _append_tool_event(
+        {
+            "event": "tool_end",
+            "call_id": call_id,
+            "tool": clean_name,
+            "result": parsed_result,
+        }
+    )
     stdout_buf.write((text_out.rstrip("\n") + "\n").encode("utf-8"))
     stdout_buf.flush()
     return 1 if result.get("isError") else 0

@@ -23,6 +23,8 @@ import signal
 import subprocess
 import sys
 import time
+import uuid
+from collections import Counter
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
@@ -1351,7 +1353,8 @@ def build_cli_turn_prompt(
                 "检索并核验真实文献（`academic_search` / `verify_references`）、剖析数据与导出 Word/LaTeX/PPTX"
                 f"（导出目录：`{exports_dir}`；已上传课程资料目录：`{uploads_dir}`）。\n"
                 "- **关于关键节点确认**：本模式为单轮委托执行（无弹窗阻塞工具 `confirm_step`）。"
-                "当遇到需要学生拍板的门禁（如确认学科大类、课程题目、大纲方向）时，请直接在回复中给出清晰的编号选项并等待学生下一条回复。"
+                "当遇到需要学生拍板的门禁（如确认学科大类、课程题目、大纲方向）时，请直接在回复中给出清晰的编号选项并等待学生下一条回复；"
+                "**特别是准备绘图（示意图或科研数据图）且用户未事先指定图型、风格与配色时，必须在回复中输出标准 ` ```visual-picker ` JSON 代码块**（含 `ai_recommendation`、`chart_types`、`styles`、`palettes`），前端会自动将其渲染为可视化风格与色卡选项卡供学生一键点选。"
             )
         else:
             cli_addendum = (
@@ -1363,7 +1366,8 @@ def build_cli_turn_prompt(
                 "检索并核验真实文献（`academic_search` / `verify_references`）、剖析数据与导出 Word/LaTeX/PPTX"
                 f"（导出目录：`{exports_dir}`；已上传课程资料目录：`{uploads_dir}`）。\n"
                 "- **关于关键节点确认**：本模式为单轮委托执行（无弹窗阻塞工具 `confirm_step`）。"
-                "当遇到需要学生拍板的门禁（如确认学科大类、课程题目、大纲方向）时，请直接在回复中给出清晰的编号选项并等待学生下一条回复。"
+                "当遇到需要学生拍板的门禁（如确认学科大类、课程题目、大纲方向）时，请直接在回复中给出清晰的编号选项并等待学生下一条回复；"
+                "**特别是准备绘图（示意图或科研数据图）且用户未事先指定图型、风格与配色时，必须在回复中输出标准 ` ```visual-picker ` JSON 代码块**（含 `ai_recommendation`、`chart_types`、`styles`、`palettes`），前端会自动将其渲染为可视化风格与色卡选项卡供学生一键点选。"
             )
         return (
             f"{system_prompt}\n\n---\n\n{cli_addendum}\n\n---\n\n"
@@ -1383,6 +1387,13 @@ def build_cli_turn_prompt(
     ]
     if uploaded_files:
         parts.append("当前已上传文件：" + ", ".join(uploaded_files))
+    if state.stage in ("drafting", "auditing") and "rubric_peer_review" not in state.loaded_skills:
+        parts.append(
+            "终审强提醒：进入终审（auditing）或提交四轮门禁前，必须先调用 `load_skill` 加载 `rubric_peer_review`（12 轴法医一致性与三视角盲审清单），严禁跳过加载。"
+        )
+    parts.append(
+        "绘图强提醒：准备生成新图且学生未事先指定图型、视觉风格与配色时，必须在回复中输出标准 ` ```visual-picker ` JSON 代码块（含 ai_recommendation、chart_types、styles、palettes）供学生点选。"
+    )
     parts.append("</session_state_sync>")
     parts.append("")
     parts.append(user_message)
@@ -1615,21 +1626,72 @@ def prepare_doubao_workspace(
         f"- 学生上传资料目录：`{uploads_dir}`\n"
         f"- 论文与答辩产物导出目录：`{exports_dir}`\n"
         f"{readonly_note}\n"
-        "## 可用领域工具\n"
-        "通过终端执行以下统一桥接脚本调用课程论文专属工具（返回 UTF-8 JSON，自动与前端右侧栏同步）：\n"
-        f"- 短参数调用：`{invoke_hint} --call-tool <工具名> --args-json \"{{...}}\"`\n"
-        f"- 长文本/正文导出推荐先写入临时 JSON 文件再调用：`{invoke_hint} --call-tool <工具名> --args-file _tool_args.json`\n\n"
-        "工具清单：\n"
-        "1. `load_skill`: 加载专项写作规范（`term_paper`/`lab_report`/`course_design`/`polish_and_defense`/`data_viz_advisor`/`citation_verifier`/`anti_defensive_polish`/`rubric_peer_review`/`literature_card`/`diagram_architect`/`math_modeling`）\n"
-        "2. `update_session_state`: 同步课程元数据、大纲、术语表、核验文献、审校门禁到软件状态账本\n"
-        "3. `file_parser`: 解析学生上传目录中的 PDF/DOCX/CSV/XLSX/TXT/代码文件\n"
-        "4. `academic_search`: 检索 Crossref / OpenAlex / arXiv / Semantic Scholar 真实学术文献\n"
-        "5. `verify_references`: 逐条交叉核验文献 DOI/作者/年份/卷期并标记异常\n"
-        "6. `profile_dataset`: 剖析 CSV/Excel 实验数据集的分布、缺失值与统计特征\n"
-        "7. `web_search`: 检索最新政策、标准与公开数据\n"
-        "8. `python_sandbox`: 运行 Python 统计分析与科研绘图代码（输出图片供论文引用）\n"
-        "9. `document_exporter`: 导出规范排版 Word (.docx) / LaTeX / Markdown 论文\n"
-        "10. `export_defense_pptx`: 生成答辩汇报 PPTX 演示文稿\n"
+        "## 一、领域工具调用方式（强烈推荐 `--args-file`）\n"
+        "通过终端执行统一桥接脚本调用课程论文专属工具（返回 UTF-8 JSON，自动与前端右侧栏实时同步）：\n"
+        f"- **Windows 强烈推荐先写入下划线开头的临时 JSON 文件再调用**（下划线开头文件会自动在前端隐藏，且避免命令行引号转义报错）：\n"
+        f"  `{invoke_hint} --call-tool <工具名> --args-file _cpw_args.json`\n"
+        f"- 简单无嵌套参数也可直接：`{invoke_hint} --call-tool <工具名> --args-json \"{{\\\"skill_name\\\": \\\"term_paper\\\"}}\"`\n\n"
+        "## 二、核心工具清单与关键 JSON Schema（防参数校验报错）\n"
+        "1. `load_skill`：`{\"skill_name\": \"...\"}`\n"
+        "   - 主场景：`term_paper` | `lab_report` | `course_design` | `polish_and_defense`\n"
+        "   - 专项：`data_viz_advisor` | `citation_verifier` | `anti_defensive_polish` | `rubric_peer_review` | `literature_card` | `diagram_architect` | `math_modeling`\n"
+        "   - **终审红线**：进入 `auditing` 阶段或更新 `audit_gates` 前，**必须先调用 `load_skill(skill_name=\"rubric_peer_review\")`**。\n"
+        "2. `update_session_state`（注意嵌套对象字段名，严格按以下结构传入）：\n"
+        "```json\n"
+        "{\n"
+        "  \"stage\": \"intake | grounding | outline_review | drafting | auditing | delivered\",\n"
+        "  \"project_meta\": {\n"
+        "    \"course_name\": \"课程名\", \"discipline\": \"engineering|science|econ_mgmt|humanities|medical_interdisciplinary\",\n"
+        "    \"discipline_confirmed\": true, \"title\": \"论文题目\", \"target_word_count\": 3000,\n"
+        "    \"citation_style\": \"gbt7714|apa|ieee\", \"output_format\": \"docx|latex|markdown\", \"language\": \"zh-CN\"\n"
+        "  },\n"
+        "  \"rubric_items\": [{\"criterion\": \"评分点描述\", \"weight\": \"20%\", \"covered\": false}],\n"
+        "  \"outline_sections\": [{\"section_id\": \"sec1\", \"title\": \"1 引言\", \"target_words\": 500, \"status\": \"pending|in_progress|completed|revised\", \"summary\": \"两句摘要\"}],\n"
+        "  \"symbol_table\": [{\"symbol\": \"v_i\", \"meaning\": \"虚拟运行时间\", \"unit\": \"ns\"}],\n"
+        "  \"terminology_ledger\": [{\"canonical\": \"完全公平调度器（CFS）\", \"first_use_definition\": \"Linux内核加权公平调度机制\", \"variants_avoided\": \"完全公平算法\"}],\n"
+        "  \"figure_table_registry\": [{\"kind\": \"figure|table|equation\", \"number\": \"图 1\", \"caption\": \"标题\", \"section_id\": \"sec2\"}],\n"
+        "  \"placeholders\": [{\"placeholder_id\": \"p1\", \"section_id\": \"sec4\", \"description\": \"待补截图\", \"resolved\": false}],\n"
+        "  \"audit_gates\": [{\"gate_id\": \"logic|evidence_refs|narrative_deai|format_consistency\", \"status\": \"pending|passed|warning|failed\", \"notes\": \"核查说明\"}]\n"
+        "}\n"
+        "```\n"
+        "3. `file_parser`：`{\"file_path\": \"文件名\", \"mode\": \"outline|full|page_range|table_extract\", \"start_page\": 1, \"end_page\": 5}`\n"
+        "4. `academic_search`：`{\"query\": \"英文或中文检索词\", \"sources\": [\"openalex\", \"crossref\", \"semantic_scholar\", \"arxiv\"], \"year_from\": 2018, \"limit\": 8}`\n"
+        "5. `verify_references`：`{\"references\": [{\"ref_index\": 1, \"raw_citation\": \"...\", \"title\": \"...\", \"doi\": \"...\"}], \"citation_style\": \"gbt7714\"}`\n"
+        "6. `profile_dataset`：`{\"file_path\": \"data.csv\", \"group_by\": \"可选分组列\"}`（画数据图前必先调用）\n"
+        "7. `web_search`：`{\"query\": \"标准/文档关键词\", \"category\": \"standard|tech_docs|datasheet|public_data|general\", \"max_results\": 5}`\n"
+        "8. `python_sandbox`：`{\"code\": \"完整Python脚本\", \"purpose\": \"statistics|uncertainty|curve_fitting|plotting|diagram|algorithm_check\", \"input_files\": [], \"timeout_sec\": 30}`\n"
+        "9. `document_exporter`：`{\"source_markdown\": \"终稿.md或全文Markdown\", \"target_format\": \"docx|tex|pdf\", \"output_path\": \"论文终稿.docx\", \"citation_style\": \"gbt7714\", \"overwrite_confirmed\": false}`\n"
+        "   - 内置导出器已原生支持 Markdown 图片嵌入、学术三线表、块级 LaTeX 公式（300 DPI 高清渲染）与行内公式上下标，无需手写额外 docx 脚本。\n"
+        "10. `export_defense_pptx`：`{\"deck_title\": \"答辩标题\", \"subtitle\": \"副标题\", \"output_path\": \"defense_slides.pptx\", \"slides\": [{\"title\": \"结论式标题\", \"layout\": \"claim_led|figure_dominant|comparison|process|summary\", \"bullets\": [...], \"speaker_notes\": \"...\"}]}`\n\n"
+        "## 三、绘前「风格与颜色搭配选项卡 + AI 智能推荐」硬规范\n"
+        "准备调用 `python_sandbox(purpose=\"plotting\"|\"diagram\")` 绘图前，若学生尚未同时指定**图型、视觉风格与配色方案**，"
+        "必须在回复中输出标准 ` ```visual-picker ` JSON 代码块（前端自动渲染为交互式选项卡与真实色卡，切勿退化为纯文本提问）：\n"
+        "```visual-picker\n"
+        "{\n"
+        "  \"title\": \"请确认「图 1」的类型、视觉风格与配色方案\",\n"
+        "  \"figure_label\": \"图 1\",\n"
+        "  \"ai_recommendation\": {\n"
+        "    \"chart_type_id\": \"timeline_evolution\", \"style_id\": \"course\", \"palette_id\": \"academic_blue_violet\",\n"
+        "    \"reason\": \"结合本文主题与数据结构说明为何推荐该搭配\"\n"
+        "  },\n"
+        "  \"chart_types\": [\n"
+        "    {\"id\": \"timeline_evolution\", \"label\": \"演进时间线图\", \"description\": \"清晰展示机制演进脉络\", \"recommended\": true},\n"
+        "    {\"id\": \"architecture\", \"label\": \"分层架构图\", \"description\": \"突出模块与数据流层级\"}\n"
+        "  ],\n"
+        "  \"styles\": [\n"
+        "    {\"id\": \"course\", \"label\": \"高校课程论文清晰风\", \"description\": \"字号饱满、线宽适中，A4 Word 清晰易读\", \"recommended\": true},\n"
+        "    {\"id\": \"ieee\", \"label\": \"IEEE 工程紧凑风\", \"description\": \"Times/衬线严谨工程风\"},\n"
+        "    {\"id\": \"nature\", \"label\": \"Nature 顶刊极简风\", \"description\": \"细线留白、克制高级\"}\n"
+        "  ],\n"
+        "  \"palettes\": [\n"
+        "    {\"id\": \"academic_blue_violet\", \"label\": \"冰川蓝紫清雅\", \"description\": \"清爽现代，适合工科架构与演进图\", \"recommended\": true},\n"
+        "    {\"id\": \"okabe_ito\", \"label\": \"Okabe-Ito 色盲经典\", \"description\": \"色盲安全，适合多组定量数据对比\"},\n"
+        "    {\"id\": \"nature_npg\", \"label\": \"Nature NPG 顶刊冷暖\", \"description\": \"高区分度学术期刊配色\"},\n"
+        "    {\"id\": \"muted_morandi\", \"label\": \"低饱和莫兰迪\", \"description\": \"柔和克制，适合文社科与概念图\"},\n"
+        "    {\"id\": \"grayscale_print\", \"label\": \"黑白打印高对比\", \"description\": \"线型/灰度区分，黑白打印零失真\"}\n"
+        "  ]\n"
+        "}\n"
+        "```\n"
     )
     (workspace / "AGENTS.md").write_text(agents_md, encoding="utf-8")
     return workspace, mcp_env
@@ -1666,12 +1728,20 @@ def build_doubao_exec_argv(
 
 
 _DOUBAO_CALL_TOOL_RE = re.compile(r"--call-tool\s+['\"]?([A-Za-z0-9_.-]+)['\"]?")
+_DOUBAO_SHELL_TOOLS = frozenset(
+    {"bash", "shell", "command", "terminal", "run_command", "execute_command", "exec_command", "powershell", "cmd"}
+)
 
 
 def _extract_doubao_bridge_call(raw_name: str, params: dict[str, Any]) -> tuple[str, dict[str, Any]]:
-    """Map Doubao CLI Bash invocations of `cpw_tool --call-tool <name>` back to canonical tool names."""
-    if raw_name.lower() in {"bash", "shell", "command", "terminal"}:
-        cmd = str(params.get("command") or "")
+    """Map Doubao CLI Bash/shell invocations of `cpw_tool --call-tool <name>` back to canonical tool names."""
+    cmd = ""
+    for key in ("command", "cmd", "script", "shell_command"):
+        val = params.get(key)
+        if isinstance(val, str) and val.strip():
+            cmd = val
+            break
+    if cmd and (raw_name.lower() in _DOUBAO_SHELL_TOOLS or "--call-tool" in cmd):
         match = _DOUBAO_CALL_TOOL_RE.search(cmd)
         if match:
             canonical = _normalize_tool_name(match.group(1))
@@ -2442,19 +2512,132 @@ class CLIAgentRunner:
         )
 
         parser = DoubaoEventParser()
-        rc, stderr_text = await self._execute_streaming_cli(
-            argv=argv,
-            cwd=workspace,
-            stdin_payload=prompt.encode("utf-8"),
-            extra_env=bridge_env,
-            line_handler=lambda line: parser.feed_line(
-                line,
-                on_stream_start=on_stream_start,
-                on_token=on_token,
-                on_tool_start=on_tool_start,
-                on_tool_end=on_tool_end,
-            ),
-        )
+        bridge_log_path = workspace / f".cpw_tool_events_{uuid.uuid4().hex[:8]}.jsonl"
+        turn_env = {**bridge_env, "CPW_TOOL_EVENT_LOG": str(bridge_log_path)}
+
+        # Deduplicated coordinator: combines Doubao CLI stdout tool_use/tool_result events
+        # with deterministic local `cpw_tool` bridge events so resumed/truncated sessions
+        # never miss real-time SSE `tool_start`/`tool_end`/`state_update` pushes.
+        event_lock = asyncio.Lock()
+        parser_starts: Counter[str] = Counter()
+        log_starts: Counter[str] = Counter()
+        parser_ends: Counter[str] = Counter()
+        log_ends: Counter[str] = Counter()
+        bridge_call_args: dict[str, dict[str, Any]] = {}
+        log_offset = 0
+        stop_watcher = asyncio.Event()
+
+        async def _emit_tool_start(source: str, tool_name: str, args: dict[str, Any]) -> None:
+            async with event_lock:
+                if source == "parser":
+                    if log_starts[tool_name] > 0:
+                        log_starts[tool_name] -= 1
+                        return
+                    parser_starts[tool_name] += 1
+                else:
+                    if parser_starts[tool_name] > 0:
+                        parser_starts[tool_name] -= 1
+                        return
+                    log_starts[tool_name] += 1
+            if on_tool_start:
+                await on_tool_start(tool_name, args)
+
+        async def _emit_tool_end(
+            source: str,
+            tool_name: str,
+            result: dict[str, Any],
+            *,
+            args: dict[str, Any] | None = None,
+        ) -> None:
+            async with event_lock:
+                if source == "parser":
+                    if log_ends[tool_name] > 0:
+                        log_ends[tool_name] -= 1
+                        return
+                    parser_ends[tool_name] += 1
+                else:
+                    if parser_ends[tool_name] > 0:
+                        parser_ends[tool_name] -= 1
+                        return
+                    log_ends[tool_name] += 1
+                    parser.tool_events.append({"tool": tool_name, "args": args or {}, "result": result})
+                    _collect_generated_files_from_result(result, parser.generated_files)
+            if on_tool_end:
+                await on_tool_end(tool_name, result)
+
+        async def _drain_bridge_log() -> None:
+            nonlocal log_offset
+            if not bridge_log_path.is_file():
+                return
+            try:
+                raw_bytes = bridge_log_path.read_bytes()
+            except OSError:
+                return
+            if len(raw_bytes) <= log_offset:
+                return
+            chunk = raw_bytes[log_offset:]
+            last_nl = chunk.rfind(b"\n")
+            if last_nl < 0:
+                return
+            complete = chunk[: last_nl + 1]
+            log_offset += last_nl + 1
+            for line in complete.decode("utf-8", errors="replace").splitlines():
+                stripped = line.strip()
+                if not stripped:
+                    continue
+                try:
+                    rec = json.loads(stripped)
+                except json.JSONDecodeError:
+                    continue
+                if not isinstance(rec, dict):
+                    continue
+                ev_kind = str(rec.get("event") or "")
+                tname = _normalize_tool_name(str(rec.get("tool") or "cli_tool"))
+                cid = str(rec.get("call_id") or "")
+                if ev_kind == "tool_start":
+                    targs = rec.get("args") if isinstance(rec.get("args"), dict) else {}
+                    if cid:
+                        bridge_call_args[cid] = targs
+                    await _emit_tool_start("log", tname, targs)
+                elif ev_kind == "tool_end":
+                    tres = rec.get("result") if isinstance(rec.get("result"), dict) else {"ok": True}
+                    targs = bridge_call_args.pop(cid, {})
+                    await _emit_tool_end("log", tname, tres, args=targs)
+
+        async def _watch_bridge_log() -> None:
+            while not stop_watcher.is_set():
+                await _drain_bridge_log()
+                try:
+                    await asyncio.wait_for(stop_watcher.wait(), timeout=0.15)
+                except asyncio.TimeoutError:
+                    pass
+            await _drain_bridge_log()
+
+        watcher_task = asyncio.create_task(_watch_bridge_log())
+        try:
+            rc, stderr_text = await self._execute_streaming_cli(
+                argv=argv,
+                cwd=workspace,
+                stdin_payload=prompt.encode("utf-8"),
+                extra_env=turn_env,
+                line_handler=lambda line: parser.feed_line(
+                    line,
+                    on_stream_start=on_stream_start,
+                    on_token=on_token,
+                    on_tool_start=lambda name, args: _emit_tool_start("parser", name, args),
+                    on_tool_end=lambda name, res: _emit_tool_end("parser", name, res),
+                ),
+            )
+        finally:
+            stop_watcher.set()
+            try:
+                await watcher_task
+            except Exception:
+                pass
+            try:
+                bridge_log_path.unlink(missing_ok=True)
+            except OSError:
+                pass
 
         if prior_sid and not _retry_fresh and (rc != 0 or parser.fatal_error) and not parser.streamed_parts:
             err_hint = (parser.fatal_error + "\n" + stderr_text).lower()

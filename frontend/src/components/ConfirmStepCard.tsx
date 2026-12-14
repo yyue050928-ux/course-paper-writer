@@ -2,6 +2,7 @@ import { useState } from "react";
 import { CheckCircle2, Sparkles } from "lucide-react";
 import type { PendingConfirmStep } from "../types";
 import { MarkdownView } from "./MarkdownView";
+import { detectPalettePresetFromText } from "./VisualPickerCard";
 
 interface Props {
   item: PendingConfirmStep;
@@ -72,35 +73,56 @@ export function ConfirmStepCard({ item, onResolve }: Props) {
         </div>
 
         <div className="mt-3.5 flex flex-col gap-2">
-          {item.options.map((opt, idx) => (
-            <button
-              key={opt}
-              type="button"
-              disabled={submitting}
-              onClick={() => pickOption(opt, idx)}
-              className={`group flex items-center justify-between rounded-xl px-3.5 py-2.5 text-left text-xs font-medium transition disabled:opacity-50 ${
-                idx === 0
-                  ? "brand-gradient-bg text-white shadow-sm hover:opacity-95"
-                  : "border border-stone-200/90 bg-white/95 text-stone-700 hover:border-claude-400 hover:bg-claude-50/60"
-              }`}
-            >
-              <span className="flex items-center gap-2">
-                <span
-                  className={`inline-flex h-5 w-5 items-center justify-center rounded-md text-[11px] font-semibold ${
-                    idx === 0 ? "bg-white/20 text-white" : "bg-claude-100 text-claude-700"
-                  }`}
-                >
-                  {idx + 1}
+          {item.options.map((opt, idx) => {
+            const palettePreset = detectPalettePresetFromText(opt);
+            return (
+              <button
+                key={opt}
+                type="button"
+                disabled={submitting}
+                onClick={() => pickOption(opt, idx)}
+                className={`group flex items-center justify-between gap-2 rounded-xl px-3.5 py-2.5 text-left text-xs font-medium transition disabled:opacity-50 ${
+                  idx === 0
+                    ? "brand-gradient-bg text-white shadow-sm hover:opacity-95"
+                    : "border border-stone-200/90 bg-white/95 text-stone-700 hover:border-claude-400 hover:bg-claude-50/60"
+                }`}
+              >
+                <span className="flex min-w-0 items-center gap-2">
+                  <span
+                    className={`inline-flex h-5 w-5 shrink-0 items-center justify-center rounded-md text-[11px] font-semibold ${
+                      idx === 0 ? "bg-white/20 text-white" : "bg-claude-100 text-claude-700"
+                    }`}
+                  >
+                    {idx + 1}
+                  </span>
+                  <span className="truncate">{opt}</span>
                 </span>
-                <span>{opt}</span>
-              </span>
-              {idx === 0 && (
-                <span className="ml-2 shrink-0 whitespace-nowrap rounded-full bg-white/20 px-2 py-0.5 text-[10px] font-semibold">
-                  推荐
+                <span className="ml-2 flex shrink-0 items-center gap-1.5">
+                  {palettePreset && (
+                    <span
+                      className={`inline-flex items-center gap-0.5 rounded-full px-1.5 py-0.5 ${
+                        idx === 0 ? "bg-white/20" : "border border-stone-200 bg-stone-50"
+                      }`}
+                      title={`配色预览：${palettePreset.label}`}
+                    >
+                      {palettePreset.colors.slice(0, 5).map((hex) => (
+                        <span
+                          key={hex}
+                          className="inline-block h-2.5 w-2.5 rounded-full ring-1 ring-black/15"
+                          style={{ backgroundColor: hex }}
+                        />
+                      ))}
+                    </span>
+                  )}
+                  {idx === 0 && (
+                    <span className="whitespace-nowrap rounded-full bg-white/20 px-2 py-0.5 text-[10px] font-semibold">
+                      AI 推荐
+                    </span>
+                  )}
                 </span>
-              )}
-            </button>
-          ))}
+              </button>
+            );
+          })}
         </div>
 
         {item.allow_custom_input && (

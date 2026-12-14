@@ -13,8 +13,42 @@
    - **虚线只表达一种含义**：同一张图中，实线代表必经数据/控制流；虚线只能固定用于一种语义（例如反馈回路 OR 逻辑分组边界），**严禁同一张图里虚线既当分组框又当可选反馈**（若分组用虚线，则反馈改用点线或圆弧曲线）。
    - **容器嵌套 ≤3 层**：外部容器保持浅底无重描边或纯细线框，严禁容器比内部子模块颜色更深；容器标题置于顶缘留白区，绝不让箭头穿过标题或压住文字。
    - **智能体/闭环系统画法**：若描绘 LLM Agent 或反馈控制系统，明确画出循环迭代主环（推理 → 工具调用 → 观察反馈）并用工具分组模块双向回连，不要强行拉成单向流水线。
-4. **克制配色、用户风格挑选与印刷体标签规范**：
-   - **绘前确认示意图类型与配色风格**：当用户要求绘制正式架构图/机理流程图/概念框架图（尤其准备调用 `python_sandbox(purpose="diagram")` 生成 SVG/PNG）且尚未指定呈现形式与配色时，**先调用 `confirm_step`** 提供 3–4 个组合供学生挑选（如：**示意图类型/载体**：Mermaid 流程图 vs 矢量分层架构 SVG vs 时序/状态图；**配色风格**：冰川蓝紫清雅 `academic_blue_violet` / 低饱和灰蓝 `muted_morandi` / Nature 强调风 `nature_npg` / 黑白打印线框 `grayscale_print`），并允许自定义输入。
+4. **克制配色、对话内交互式选项卡选型（含 AI 智能推荐）与印刷体标签规范**：
+   - **绘前必须呈现「风格与颜色搭配」交互选项卡**：当准备调用 `python_sandbox(purpose="diagram")` 绘制正式架构图/机理流程图/概念框架图且学生尚未同时指定**图型、视觉风格与配色方案**时，**先停止直接出图**，在回复中输出标准 ` ```visual-picker ` JSON 代码块（前端对话界面会自动将其渲染为可视化选项卡，支持在「图的类型 / 视觉风格 / 颜色搭配」间切换、预览真实色卡并一键采用 AI 智能推荐；API 模式下也可同步配合 `confirm_step`）：
+     ```visual-picker
+     {
+       "title": "选择示意图风格与颜色搭配",
+       "figure_name": "图1",
+       "summary": "请挑选图型、视觉风格与配色方案，或直接一键采用 AI 推荐。",
+       "ai_recommendation": {
+         "chart_type": "timeline_svg",
+         "style": "course",
+         "palette": "academic_blue_violet",
+         "reason": "结合本文学科与信息层级，说明为何最推荐该图型+风格+配色组合。"
+       },
+       "chart_types": [
+         {"id": "timeline_svg", "label": "横向演进时间线 (SVG)", "description": "适合算法/思想/阶段演进脉络", "recommended": true},
+         {"id": "layered_arch_svg", "label": "分层架构对照框图 (SVG)", "description": "适合系统模块分层与数据/控制流展示"},
+         {"id": "mermaid_flow", "label": "Mermaid 概念流程图", "description": "轻量内嵌矢量视图，适合快速迭代"}
+       ],
+       "styles": [
+         {"id": "course", "label": "课程论文清爽风", "tag": "course", "description": "无衬线清晰排版与留白，适合 Word 嵌入", "recommended": true},
+         {"id": "zh_core", "label": "中文核心期刊风", "tag": "zh_core", "description": "宋体中文 + Times New Roman 数字，严谨克制"},
+         {"id": "ieee", "label": "IEEE 工程框线风", "tag": "ieee", "description": "细实线工程拓扑感，紧凑利落"},
+         {"id": "pastel_airy", "label": "现代柔彩汇报风", "tag": "pastel-airy", "description": "浅底卡片层级，兼顾课堂答辩 PPT"}
+       ],
+       "palettes": [
+         {"id": "academic_blue_violet", "recommended": true},
+         {"id": "okabe_ito"},
+         {"id": "nature_npg"},
+         {"id": "muted_morandi"},
+         {"id": "science_aaas"},
+         {"id": "grayscale_print"}
+       ],
+       "allow_custom_input": true
+     }
+     ```
+     > 注意：JSON 内必须是严格双引号合法 JSON，可根据当前论文主题动态定制 `chart_types`、`ai_recommendation` 与推荐理由；内置 `palettes` 只需传上述 6 个标准 `id`（前端自动渲染真实色卡）。学生提交选择后，再严格按所选图型、风格与配色调用 `python_sandbox` 出图。
    - **白底克制色板**：纯白画布，最多 2 种主色填充，仅用 **1 种强调色（Accent）** 标示本文核心创新/主攻模块；外部系统或已有基线采用浅灰/白底灰框；红色仅留给异常/瓶颈/警告路径。
    - **颜色 + 线型/形状双编码**：确保黑白打印与色盲视角仍可准确辨识。
    - **可见文字绝对洁净**：每个模块框写「规范名称 + 最多 1 行职责短语」（详细参数放正文/图注）；**禁止在图内可见标签中出现未渲染的 LaTeX 源码（如 `F_{\theta}`、`x_{t+1}`）或生硬代码下划线变量名**，使用标准 Unicode（如 `Fθ`、`xₜ₊₁`）或与正文 `terminology_ledger` 完全一致的中文/英文规范名。

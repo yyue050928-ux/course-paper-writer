@@ -107,7 +107,7 @@ class ToolRegistry:
             except Exception as exc:
                 return {"ok": False, "error": f"状态更新参数校验失败：{exc}"}
             self.store.save_state(state)
-            return {
+            res_payload: dict[str, Any] = {
                 "ok": True,
                 "stage": state.stage,
                 "summary": {
@@ -122,6 +122,15 @@ class ToolRegistry:
                     "audit_gates_passed": sum(1 for g in state.audit_gates if g.status == "passed"),
                 },
             }
+            if (
+                (state.stage == "auditing" or bool(args.get("audit_gates")))
+                and "rubric_peer_review" not in state.loaded_skills
+            ):
+                res_payload["reminder"] = (
+                    "检测到已进入终审阶段或正在更新 audit_gates，但尚未加载 `rubric_peer_review` 专项审校规范。"
+                    "请先调用 `load_skill(skill_name=\"rubric_peer_review\")`，严格按三视角盲审与 12 轴法医一致性清单复核后再定稿。"
+                )
+            return res_payload
 
         if name == "file_parser":
             return await asyncio.to_thread(

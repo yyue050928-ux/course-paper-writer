@@ -1182,11 +1182,59 @@ def test_doubao_cli_parser_builder_and_single_shot_bridge(tmp_path: Path) -> Non
     )
     assert rc_blocked == 2
 
-    # 6. Internal Doubao helper files are hidden from student artifacts
+    # 6. Internal Doubao helper & underscore temp files are hidden from student artifacts
     from course_paper_writer.server.api import _list_session_artifacts
 
     (workspace / "chart.png").write_bytes(b"\x89PNG\r\n")
+    (workspace / "_cpw_update_args.json").write_text("{}", encoding="utf-8")
+    (workspace / "_page1.png").write_bytes(b"\x89PNG\r\n")
+    (workspace / "_preview.pdf").write_bytes(b"%PDF-1.4")
+    (workspace / "_cpw_build_docx.py").write_text("print(1)", encoding="utf-8")
     art_names = [a["name"] for a in _list_session_artifacts(settings, "sess_db_1")]
     assert "chart.png" in art_names
     assert "AGENTS.md" not in art_names
     assert wrapper_name not in art_names
+    assert "_cpw_update_args.json" not in art_names
+    assert "_page1.png" not in art_names
+    assert "_preview.pdf" not in art_names
+    assert "_cpw_build_docx.py" not in art_names
+
+    # 7. AGENTS.md includes update_session_state schema, rubric_peer_review gate & visual-picker template
+    assert "first_use_definition" in agents_text
+    assert "rubric_items" in agents_text
+    assert "rubric_peer_review" in agents_text
+    assert "```visual-picker" in agents_text
+
+    # 8. Single-shot bridge emits structured tool_start/tool_end to CPW_TOOL_EVENT_LOG
+    import os
+
+    ev_log = workspace / ".cpw_test_events.jsonl"
+    prev_env = os.environ.get("CPW_TOOL_EVENT_LOG")
+    os.environ["CPW_TOOL_EVENT_LOG"] = str(ev_log)
+    try:
+        rc_ev = run_mcp_bridge(
+            [
+                "--session-id",
+                "sess_db_1",
+                "--data-dir",
+                str(settings.data_dir),
+                "--project-root",
+                str(project_root),
+                "--call-tool",
+                "load_skill",
+                "--args-json",
+                json.dumps({"skill_name": "rubric_peer_review"}),
+            ]
+        )
+        assert rc_ev == 0
+    finally:
+        if prev_env is None:
+            os.environ.pop("CPW_TOOL_EVENT_LOG", None)
+        else:
+            os.environ["CPW_TOOL_EVENT_LOG"] = prev_env
+
+    ev_lines = [json.loads(line) for line in ev_log.read_text(encoding="utf-8").splitlines() if line.strip()]
+    assert [e["event"] for e in ev_lines] == ["tool_start", "tool_end"]
+    assert ev_lines[0]["tool"] == "load_skill"
+    assert ev_lines[1]["tool"] == "load_skill"
+    assert ev_lines[1]["result"]["ok"] is True

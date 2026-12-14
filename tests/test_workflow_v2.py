@@ -447,7 +447,9 @@ def test_plot_type_and_color_palette_selection_workflow(v2_settings: Settings) -
     st.mark_skill_loaded("data_viz_advisor")
     st.mark_skill_loaded("diagram_architect")
     sys_prompt = pm.build_system_prompt(st)
-    assert "绘前「图型 + 配色方案」交互挑选门禁" in sys_prompt
+    assert "绘前「图型 + 视觉风格 + 颜色搭配」交互选项卡门禁" in sys_prompt
+    assert "visual-picker" in sys_prompt
+    assert "ai_recommendation" in sys_prompt
     assert "academic_blue_violet" in sys_prompt
     assert "nature_npg" in sys_prompt
     assert "confirm_step" in sys_prompt
@@ -464,6 +466,7 @@ def test_plot_type_and_color_palette_selection_workflow(v2_settings: Settings) -
     assert len(prof["chart_recommendations"]) >= 1
     palette_keys = {p["key"] for p in prof["palette_recommendations"]}
     assert {"okabe_ito", "nature_npg", "academic_blue_violet", "muted_morandi", "grayscale_print"} <= palette_keys
+    assert "visual-picker" in prof["plotting_reminder"]
     assert "confirm_step" in prof["plotting_reminder"]
 
     # 3. End-to-end CourseworkAgent flow: profile -> confirm_step (user picks chart type + palette) -> python_sandbox
@@ -593,3 +596,87 @@ def test_plot_type_and_color_palette_selection_workflow(v2_settings: Settings) -
     )
     assert fallback_res["ok"] is True
     assert "nature_npg #E64B35 okabe_ito 6" in fallback_res["stdout"]
+
+
+def test_v046_state_coercion_audit_reminder_and_docx_math_image_export(v2_settings: Settings) -> None:
+    """Verify v0.4.6 fixes: state field coercion, rubric_peer_review reminder, and native docx math+image export."""
+    import asyncio
+    from docx import Document
+    from course_paper_writer.prompts import PromptManager
+    from course_paper_writer.tools import ToolRegistry
+
+    store = SQLiteSessionStore(v2_settings.db_path)
+    prompts = PromptManager(v2_settings)
+    tools = ToolRegistry(v2_settings, prompts, store)
+    st = store.get_or_create_state("sess_v046")
+
+    # 1. Coerce string rubric_items + alias definition fields without validation failure
+    r1 = asyncio.run(
+        tools.execute(
+            "update_session_state",
+            {
+                "stage": "auditing",
+                "rubric_items": ["约3000字中文论文", {"name": "GB/T 7714顺序编码", "weight": "20%"}],
+                "terminology_ledger": [{"canonical": "完全公平调度器（CFS）", "definition": "Linux 内核加权公平调度器"}],
+                "symbol_table": [{"symbol": "v_i", "description": "任务虚拟运行时间", "unit": "ns"}],
+                "audit_gates": [{"gate_id": "logic", "status": "passed", "notes": "主线闭合"}],
+            },
+            st,
+        )
+    )
+    assert r1["ok"] is True
+    assert "rubric_peer_review" in (r1.get("reminder") or "")
+    assert len(st.rubric_items) == 2
+    assert st.rubric_items[0].criterion == "约3000字中文论文"
+    assert st.terminology_ledger[0].first_use_definition == "Linux 内核加权公平调度器"
+    assert st.symbol_table[0].meaning == "任务虚拟运行时间"
+
+    # Once rubric_peer_review is loaded, reminder disappears
+    asyncio.run(tools.execute("load_skill", {"skill_name": "rubric_peer_review"}, st))
+    r2 = asyncio.run(tools.execute("update_session_state", {"stage": "auditing"}, st))
+    assert r2["ok"] is True
+    assert "reminder" not in r2
+
+    # 2. Native python-docx exporter renders block LaTeX equations, inline math, three-line table & local images
+    sb_dir = v2_settings.sandbox_dir / "sess_v046"
+    sb_dir.mkdir(parents=True, exist_ok=True)
+    # Create a real 20x20 PNG via matplotlib
+    import matplotlib
+
+    matplotlib.use("Agg")
+    import matplotlib.pyplot as plt
+
+    fig, ax = plt.subplots(figsize=(2, 1), dpi=100)
+    ax.plot([0, 1], [0, 1])
+    img_path = sb_dir / "fig1_demo.png"
+    fig.savefig(img_path)
+    plt.close(fig)
+
+    md = (
+        "# 调度算法测试论文\n\n"
+        "设任务 \\(i\\) 的权重为 \\(w_i\\)，虚拟运行时间增量为 \\(\\Delta v_i\\)：\n\n"
+        "\\[\n"
+        "s_i = \\frac{w_i}{\\sum_{j=1}^{n} w_j}\n"
+        "\\]\n\n"
+        "![图 1 示例演进图](fig1_demo.png)\n\n"
+        "**图 1　示例演进图**\n\n"
+        "| 算法 | 依据 | 特性 |\n"
+        "|---|---|---|\n"
+        "| CFS | \\(v_i\\) | 加权公平 |\n"
+    )
+    out_docx = v2_settings.exports_dir / "sess_v046" / "v046_math_export.docx"
+    # Call native exporter directly so test is deterministic regardless of whether pandoc is installed
+    from course_paper_writer.tools.exporter import _export_docx_native
+
+    out_docx.parent.mkdir(parents=True, exist_ok=True)
+    _export_docx_native(md, out_docx, None, search_roots=[sb_dir])
+    assert out_docx.is_file()
+
+    doc = Document(str(out_docx))
+    # 1 figure PNG + 1 block LaTeX equation PNG = 2 inline shapes
+    assert len(doc.inline_shapes) >= 2
+    assert len(doc.tables) == 1
+    full_text = "\n".join(p.text for p in doc.paragraphs)
+    assert "Δ" in full_text
+    assert r"\frac" not in full_text
+    assert "[图片未找到" not in full_text

@@ -64,6 +64,7 @@ import {
 } from "./types";
 
 interface StarterCardSpec {
+  id: string;
   scenario: ScenarioType;
   title: string;
   desc: string;
@@ -76,26 +77,29 @@ function getStarterCards(discipline: DisciplineType): StarterCardSpec[] {
   if (discipline === "humanities") {
     return [
       {
+        id: "humanities_term_paper",
         scenario: "term_paper",
         title: "文史哲法专题论文",
         desc: "一手文本/史料精读卡 · 区分原述与分析 · 学术史脉络图与严谨思辨论证",
-        prompt: "我需要撰写一篇 4500 字左右的文史哲法课程结课论文（学科：文史哲法），请先帮我确认具体课程、一手文献范围、核心论点与大纲。",
+        prompt: "我想撰写一篇文史哲法课程专题论文，课程名称、选题方向与字数要求是：",
         icon: BookOpenText,
         accent: "from-claude-500/15 to-amber-500/10 text-claude-700 ring-claude-200/80",
       },
       {
+        id: "humanities_lit_review",
         scenario: "term_paper",
         title: "文献综述与学术史脉络",
         desc: "多篇论文精读拆解 · 按流派构建对比表 · 引文多源核验与术语账本锁定",
-        prompt: "我准备围绕课程核心议题写一篇文献综述（学科：文史哲法），请加载 literature_card 先帮我梳理上传参考论文的证据链与学术史脉络。",
+        prompt: "我想围绕课程议题撰写文献综述（请加载 literature_card），课程、议题与参考资料范围是：",
         icon: FlaskConical,
         accent: "from-amber-600/15 to-orange-500/10 text-amber-800 ring-amber-200/80",
       },
       {
+        id: "humanities_polish",
         scenario: "polish_and_defense",
         title: "反防御精修与课堂汇报 PPT",
         desc: "去空心抒情与 AI 套话 · 12 轴一致性对账 · 直出可编辑 16:9 答辩 PPT",
-        prompt: "请加载 anti_defensive_polish 与 polish_and_defense，帮我润色文史哲法课程论文初稿并规划一份简洁克制的课堂展示 PPT。",
+        prompt: "我想对文史哲法课程论文初稿进行润色精修并规划课堂展示 PPT，课程与具体修改要求是：",
         icon: Cpu,
         accent: "from-claude-500/15 to-orange-500/10 text-claude-700 ring-claude-200/80",
       },
@@ -104,26 +108,29 @@ function getStarterCards(discipline: DisciplineType): StarterCardSpec[] {
   if (discipline === "econ_mgmt") {
     return [
       {
+        id: "econ_term_paper",
         scenario: "term_paper",
         title: "经管实证 / 案例结课论文",
         desc: "课件理论锚定 · 三线回归表与稳健性检验 · 严守相关性与因果边界",
-        prompt: "我需要撰写一篇 5000 字左右的经管社科课程结课论文（学科：经管社科），请先帮我确认课程理论框架、研究假设、实证/案例设计与大纲。",
+        prompt: "我想撰写一篇经管社科课程结课论文，课程名称、研究议题与实证/案例方向是：",
         icon: BookOpenText,
         accent: "from-claude-500/15 to-amber-500/10 text-claude-700 ring-claude-200/80",
       },
       {
+        id: "econ_data_report",
         scenario: "lab_report",
         title: "计量 / 问卷数据分析报告",
         desc: "先剖析样本量与缺失值 · 拦截误导图型 · Python 统计检验与规范可视化",
-        prompt: "我有一份经管社科课程的实证/调研数据表（学科：经管社科），请加载 data_viz_advisor 先剖析数据分布与异常值，再设计统计分析与三线表。",
+        prompt: "我有一份经管社科课程的实证/调研数据需要分析（请加载 data_viz_advisor），课程、数据情况与分析目标是：",
         icon: FlaskConical,
         accent: "from-amber-600/15 to-orange-500/10 text-amber-800 ring-amber-200/80",
       },
       {
+        id: "econ_course_design",
         scenario: "course_design",
         title: "商业建模 / 运筹评价课设",
         desc: "AHP/TOPSIS/博弈/优化多模型对比 · 灵敏度检验与可落地管理对策",
-        prompt: "我正在做经管类综合评价/运筹决策课程设计（学科：经管社科），请加载 math_modeling 帮我完成问题拆解、多模型对比选型与求解方案规划。",
+        prompt: "我正在做经管类综合评价/运筹决策课程设计（请加载 math_modeling），题目与具体要求是：",
         icon: Cpu,
         accent: "from-claude-500/15 to-orange-500/10 text-claude-700 ring-claude-200/80",
       },
@@ -132,27 +139,29 @@ function getStarterCards(discipline: DisciplineType): StarterCardSpec[] {
   if (discipline === "science") {
     return [
       {
+        id: "science_lab_report",
         scenario: "lab_report",
         title: "理化生实验与不确定度分析",
         desc: "先剖析数据与独立样本 n · Python A/B 类不确定度实算 · 方向性物理误差归因",
-        prompt:
-          "这是我《大学物理》单摆测重力加速度的 4 组实测数据（摆长 L=0.800 m，50 次全振动时间：89.72 s, 89.84 s, 89.68 s, 89.80 s），请用 Python 精确计算周期、A 类不确定度和 g，并写出误差分析。",
+        prompt: "我想撰写一份理科实验报告（需数据处理与不确定度/误差分析），实验名称、原始数据与具体要求是：",
         icon: FlaskConical,
         accent: "from-amber-600/15 to-orange-500/10 text-amber-800 ring-amber-200/80",
       },
       {
+        id: "science_term_paper",
         scenario: "term_paper",
         title: "理科专题论文与数学建模",
         desc: "机理推导与符号表锁定 · 多面板证据链出图 · 灰度验证与 LaTeX 规范预检",
-        prompt: "我需要撰写一篇理科课程结课论文/数学建模报告（学科：理科），请先帮我确认课程题目、核心推导/建模路线与论文大纲。",
+        prompt: "我想撰写一篇理科课程论文/数学建模报告，课程名称、题目与核心要求是：",
         icon: BookOpenText,
         accent: "from-claude-500/15 to-amber-500/10 text-claude-700 ring-claude-200/80",
       },
       {
+        id: "science_course_design",
         scenario: "course_design",
         title: "数值仿真与算法建模设计",
         desc: "12 类问题拆解 · 精确/启发式多模型决策矩阵 · 灵敏度检验与四轮终审",
-        prompt: "我正在做理科数值仿真/数学建模大作业（学科：理科），请加载 math_modeling 先帮我拆解子问题并对比候选求解模型。",
+        prompt: "我正在做理科数值仿真/数学建模大作业（请加载 math_modeling），题目、约束条件与求解要求是：",
         icon: Cpu,
         accent: "from-claude-500/15 to-orange-500/10 text-claude-700 ring-claude-200/80",
       },
@@ -160,32 +169,40 @@ function getStarterCards(discipline: DisciplineType): StarterCardSpec[] {
   }
   return [
     {
+      id: "default_term_paper",
       scenario: "term_paper",
       title: "课程结课论文",
       desc: "学科分流先行 · 文献精读与字段交叉核验 · 反防御主线分章撰写与四轮终审",
-      prompt: "我需要撰写一篇 4000 字左右的课程结课论文，请先向我确认具体课程与所属学科大类，再规划选题方向与论文大纲。",
+      prompt: "我想撰写一篇课程结课论文，课程名称、选题方向与字数要求是：",
       icon: BookOpenText,
       accent: "from-claude-500/15 to-amber-500/10 text-claude-700 ring-claude-200/80",
     },
     {
+      id: "default_lab_report",
       scenario: "lab_report",
       title: "实验报告与误差分析",
       desc: "先剖析数据与样本量 n · 拦截错误图型 · Python 不确定度实算与多面板出图",
-      prompt:
-        "这是我《大学物理》单摆测重力加速度的 4 组实测数据（摆长 L=0.800 m，50 次全振动时间：89.72 s, 89.84 s, 89.68 s, 89.80 s），请用 Python 精确计算周期、A 类不确定度和 g，并写出误差分析。",
+      prompt: "我想撰写一份实验报告，实验名称、原始数据（或已上传文件）与分析要求是：",
       icon: FlaskConical,
       accent: "from-amber-600/15 to-orange-500/10 text-amber-800 ring-amber-200/80",
     },
     {
+      id: "default_course_design",
       scenario: "course_design",
       title: "课程设计报告",
       desc: "源码/SQL 语义锚定 · 多方案选型对比 · 学术架构示意图与需求↔测试闭环",
-      prompt: "我正在做《数据库系统原理》课程设计，题目是高校实验室设备预约管理系统（MySQL + Spring Boot + Vue），请先帮我规划 6000 字报告大纲、技术选型对比和总体架构图。",
+      prompt: "我想撰写一份课程设计报告，课程名称、设计题目与技术/方案要求是：",
       icon: Cpu,
       accent: "from-claude-500/15 to-orange-500/10 text-claude-700 ring-claude-200/80",
     },
   ];
 }
+
+const ALL_STARTER_PROMPTS = new Set<string>(
+  (["", "humanities", "econ_mgmt", "science"] as DisciplineType[]).flatMap((d) =>
+    getStarterCards(d).map((c) => c.prompt)
+  )
+);
 
 const SPECIALIST_QUICK_ACTIONS: ReadonlyArray<{ label: string; prompt: string }> = [
   {
@@ -301,6 +318,7 @@ export default function App() {
   );
 
   const [input, setInput] = useState("");
+  const [selectedStarterId, setSelectedStarterId] = useState("");
   const [streaming, setStreaming] = useState(false);
   const [uploading, setUploading] = useState(false);
   const [dragOver, setDragOver] = useState(false);
@@ -347,6 +365,7 @@ export default function App() {
     setFiles([]);
     setArtifacts([]);
     setApprovalMode("confirm");
+    setSelectedStarterId("");
   }, []);
 
   const loadSessionDetail = useCallback(async (sid: string) => {
@@ -357,6 +376,7 @@ export default function App() {
     setFiles(detail.files);
     setArtifacts(detail.artifacts);
     setApprovalMode(detail.approval_mode);
+    setSelectedStarterId("");
   }, []);
 
   const refreshSessions = useCallback(async () => {
@@ -567,6 +587,7 @@ export default function App() {
 
   const handleDisciplineChange = async (discipline: DisciplineType) => {
     setShowDisciplineMenu(false);
+    setSelectedStarterId("");
     let sid = activeSessionId;
     if (!sid) {
       sid = await createAndOpenSession();
@@ -582,6 +603,41 @@ export default function App() {
       }
     } catch (err) {
       notify(err instanceof Error ? err.message : "更新学科大类失败");
+    }
+  };
+
+  const focusComposerEnd = (nextValue?: string) => {
+    window.requestAnimationFrame(() => {
+      const el = composerTextareaRef.current;
+      if (!el) return;
+      el.focus();
+      const pos = (nextValue ?? el.value).length;
+      el.setSelectionRange(pos, pos);
+    });
+  };
+
+  const handleSelectStarterCard = async (card: StarterCardSpec) => {
+    try {
+      if (!activeSessionId) {
+        await createAndOpenSession(card.scenario);
+      } else {
+        const res = await api.setScenario(activeSessionId, card.scenario);
+        setSessionState(res.state);
+        await refreshSessions();
+      }
+      setSelectedStarterId(card.id);
+
+      const trimmed = input.trim();
+      const shouldFillTemplate = !trimmed || ALL_STARTER_PROMPTS.has(trimmed);
+      if (shouldFillTemplate) {
+        setInput(card.prompt);
+        focusComposerEnd(card.prompt);
+      } else {
+        focusComposerEnd();
+      }
+      notify(`已选择「${card.title}」，请在下方补充你的课程题目或上传资料后发送`);
+    } catch (err) {
+      notify(err instanceof Error ? err.message : "切换写作模块失败");
     }
   };
 
@@ -1127,19 +1183,35 @@ export default function App() {
                 </div>
 
                 <div className="grid gap-3.5 sm:grid-cols-3">
-                  {getStarterCards(sessionState?.project_meta.discipline || "").map((card, idx) => {
+                  {getStarterCards(sessionState?.project_meta.discipline || "").map((card) => {
                     const Icon = card.icon;
+                    const active = selectedStarterId
+                      ? selectedStarterId === card.id
+                      : sessionState?.scenario === card.scenario;
                     return (
                       <button
-                        key={`${card.scenario}_${idx}`}
+                        key={card.id}
                         type="button"
-                        onClick={() => void sendMessage(card.prompt)}
-                        className="glass-card group flex flex-col items-start rounded-2xl p-4 text-left transition hover:-translate-y-0.5 hover:border-claude-300/80 hover:shadow-md"
+                        aria-pressed={active}
+                        onClick={() => void handleSelectStarterCard(card)}
+                        className={`glass-card group flex flex-col items-start rounded-2xl p-4 text-left transition hover:-translate-y-0.5 hover:shadow-md ${
+                          active
+                            ? "border-claude-400/90 bg-claude-50/45 ring-2 ring-claude-300/60"
+                            : "hover:border-claude-300/80"
+                        }`}
                       >
-                        <div
-                          className={`mb-3 inline-flex h-9 w-9 items-center justify-center rounded-xl bg-gradient-to-br ring-1 ${card.accent}`}
-                        >
-                          <Icon className="h-4 w-4" />
+                        <div className="mb-3 flex w-full items-center justify-between gap-2">
+                          <div
+                            className={`inline-flex h-9 w-9 items-center justify-center rounded-xl bg-gradient-to-br ring-1 ${card.accent}`}
+                          >
+                            <Icon className="h-4 w-4" />
+                          </div>
+                          {active && (
+                            <span className="inline-flex items-center gap-1 rounded-full bg-claude-100/90 px-2 py-0.5 text-[10px] font-semibold text-claude-700">
+                              <Check className="h-2.5 w-2.5" />
+                              已选
+                            </span>
+                          )}
                         </div>
                         <div className="text-sm font-semibold text-stone-800 group-hover:text-claude-700">
                           {card.title}
@@ -1157,6 +1229,7 @@ export default function App() {
                       type="button"
                       onClick={() => {
                         setInput(act.prompt);
+                        focusComposerEnd(act.prompt);
                       }}
                       className="rounded-full border border-claude-200/80 bg-white/80 px-3.5 py-1.5 text-[11px] font-medium text-stone-600 shadow-2xs transition hover:border-claude-300 hover:bg-stone-100/75 hover:text-claude-700"
                     >
@@ -1198,7 +1271,7 @@ export default function App() {
               </div>
             ) : (
               <div className="space-y-6">
-                {messages.map((m) =>
+                {messages.map((m, msgIdx) =>
                   m.role === "user" ? (
                     <div key={m.id} className="flex justify-end">
                       <div className="max-w-[82%] rounded-2xl rounded-br-md border border-stone-200/90 bg-[#f0eee6] px-4 py-3 text-sm leading-relaxed text-stone-900 shadow-2xs">
@@ -1241,7 +1314,16 @@ export default function App() {
                       {/* Streamed Markdown Prose */}
                       {m.content && (
                         <div className="pt-1">
-                          <MarkdownView content={m.content} />
+                          <MarkdownView
+                            content={m.content}
+                            sessionId={activeSessionId}
+                            isStreaming={Boolean(m.streaming)}
+                            visualPickerDisabled={streaming}
+                            visualPickerCollapsed={messages.slice(msgIdx + 1).some((next) => next.role === "user")}
+                            onVisualPick={(text) => {
+                              void sendMessage(text);
+                            }}
+                          />
                         </div>
                       )}
                     </div>

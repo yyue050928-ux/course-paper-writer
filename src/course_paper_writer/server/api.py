@@ -41,7 +41,13 @@ from course_paper_writer.cli_backend import (
 )
 from course_paper_writer.config import Settings
 from course_paper_writer.server.broker import ApprovalRegistry
-from course_paper_writer.state import CitationStyle, DisciplineType, SQLiteSessionStore
+from course_paper_writer.state import (
+    PRIMARY_SCENARIOS,
+    CitationStyle,
+    DisciplineType,
+    ScenarioType,
+    SQLiteSessionStore,
+)
 
 MAX_UPLOAD_BYTES = 15 * 1024 * 1024  # 15 MB per file
 _SAFE_FILENAME_RE = re.compile(r"[^a-zA-Z0-9._\u4e00-\u9fa5-]")
@@ -133,6 +139,10 @@ class DisciplineBody(BaseModel):
     confirmed: bool = True
 
 
+class ScenarioBody(BaseModel):
+    scenario: ScenarioType | None = None
+
+
 class CitationStyleBody(BaseModel):
     citation_style: CitationStyle
 
@@ -192,17 +202,33 @@ def _sanitize_filename(name: str) -> str:
     return cleaned or "uploaded_file"
 
 
+_HIDDEN_ARTIFACT_NAMES: frozenset[str] = frozenset(
+    {"cpw_plot_style.py", "AGENTS.md", "cpw_tool.cmd", "cpw_tool.sh"}
+)
+_HIDDEN_ARTIFACT_SUFFIXES: frozenset[str] = frozenset(
+    {".pyc", ".pyo", ".tmp", ".bak", ".aux", ".log", ".out", ".toc", ".fls", ".fdb_latexmk"}
+)
+
+
+def _is_hidden_artifact(path: Path) -> bool:
+    name = path.name
+    if (
+        not path.is_file()
+        or name.startswith((".", "_"))
+        or name in _HIDDEN_ARTIFACT_NAMES
+        or path.suffix.lower() in _HIDDEN_ARTIFACT_SUFFIXES
+    ):
+        return True
+    return False
+
+
 def _list_session_artifacts(settings: Settings, session_id: str) -> list[dict[str, Any]]:
     items: list[dict[str, Any]] = []
     for kind, root in (("sandbox", settings.sandbox_dir / session_id), ("exports", settings.exports_dir / session_id)):
         if not root.is_dir():
             continue
         for p in sorted(root.iterdir()):
-            if (
-                not p.is_file()
-                or p.name.startswith(("_run_", "_tool_", "."))
-                or p.name in {"cpw_plot_style.py", "AGENTS.md", "cpw_tool.cmd", "cpw_tool.sh"}
-            ):
+            if _is_hidden_artifact(p):
                 continue
             items.append(
                 {
@@ -305,7 +331,7 @@ def create_app(
             raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="账号不存在或已失效。")
         return user
 
-    app = FastAPI(title="Course Paper Writer API", version="0.4.5")
+    app = FastAPI(title="Course Paper Writer API", version="0.4.6")
     app.add_middleware(
         CORSMiddleware,
         allow_origins=list(cfg.cors_origins),
@@ -854,6 +880,22 @@ def create_app(
         session_store.save_state(state, user_id=user.user_id)
         return {"ok": True, "state": state.model_dump()}
 
+    @app.patch("/api/sessions/{session_id}/scenario")
+    async def update_scenario(
+        session_id: str,
+        body: ScenarioBody,
+        user: UserRecord = Depends(get_current_user),
+    ) -> dict[str, Any]:
+        state = session_store.load_state(session_id, user_id=user.user_id)
+        if state is None:
+            raise HTTPException(status_code=404, detail="会话不存在或无权访问。")
+        state.loaded_skills = [sk for sk in state.loaded_skills if sk not in PRIMARY_SCENARIOS]
+        state.scenario = body.scenario
+        if body.scenario:
+            state.loaded_skills.insert(0, body.scenario)
+        session_store.save_state(state, user_id=user.user_id)
+        return {"ok": True, "state": state.model_dump()}
+
     @app.patch("/api/sessions/{session_id}/citation-style")
     async def update_citation_style(
         session_id: str,
@@ -913,14 +955,23 @@ def create_app(
         state = session_store.load_state(session_id, user_id=user.user_id)
         if state is None:
             raise HTTPException(status_code=404, detail="无权下载该会话产物。")
-        base_dir = (cfg.sandbox_dir if kind == "sandbox" else cfg.exports_dir) / session_id
         safe = Path(filename).name
-        target = (base_dir / safe).resolve()
-        try:
-            target.relative_to(base_dir.resolve())
-        except ValueError as exc:
-            raise HTTPException(status_code=403, detail="非法文件路径。") from exc
-        if not target.is_file():
+        candidate_dirs = (
+            [cfg.sandbox_dir / session_id, cfg.exports_dir / session_id, cfg.uploads_dir / session_id]
+            if kind == "sandbox"
+            else [cfg.exports_dir / session_id, cfg.sandbox_dir / session_id]
+        )
+        target: Path | None = None
+        for base_dir in candidate_dirs:
+            cand = (base_dir / safe).resolve()
+            try:
+                cand.relative_to(base_dir.resolve())
+            except ValueError as exc:
+                raise HTTPException(status_code=403, detail="非法文件路径。") from exc
+            if cand.is_file():
+                target = cand
+                break
+        if target is None:
             raise HTTPException(status_code=404, detail="产物文件不存在。")
         return FileResponse(path=str(target), filename=safe)
 

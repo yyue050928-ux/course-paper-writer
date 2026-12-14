@@ -258,7 +258,21 @@ class SessionState(BaseModel):
             self.project_meta = ProjectMeta.model_validate(merged)
 
         if isinstance(patch.get("rubric_items"), list):
-            self.rubric_items = [RubricItem.model_validate(x) for x in patch["rubric_items"]]
+            normalized_rubrics: list[RubricItem] = []
+            for x in patch["rubric_items"]:
+                if isinstance(x, str) and x.strip():
+                    normalized_rubrics.append(RubricItem(criterion=x.strip()))
+                elif isinstance(x, dict):
+                    item_dict = dict(x)
+                    if "criterion" not in item_dict:
+                        for alias in ("item", "requirement", "name", "description", "text"):
+                            if isinstance(item_dict.get(alias), str) and item_dict[alias].strip():
+                                item_dict["criterion"] = item_dict[alias].strip()
+                                break
+                    normalized_rubrics.append(RubricItem.model_validate(item_dict))
+                else:
+                    normalized_rubrics.append(RubricItem.model_validate(x))
+            self.rubric_items = normalized_rubrics
 
         if isinstance(patch.get("outline_sections"), list):
             by_id = {s.section_id: s for s in self.outline_sections}
@@ -270,14 +284,37 @@ class SessionState(BaseModel):
         if isinstance(patch.get("symbol_table"), list):
             by_sym = {s.symbol: s for s in self.symbol_table}
             for item in patch["symbol_table"]:
-                entry = SymbolEntry.model_validate(item)
+                if isinstance(item, dict):
+                    item_dict = dict(item)
+                    if not item_dict.get("meaning"):
+                        for alias in ("definition", "description", "desc"):
+                            if isinstance(item_dict.get(alias), str) and item_dict[alias].strip():
+                                item_dict["meaning"] = item_dict[alias].strip()
+                                break
+                    entry = SymbolEntry.model_validate(item_dict)
+                else:
+                    entry = SymbolEntry.model_validate(item)
                 by_sym[entry.symbol] = entry
             self.symbol_table = list(by_sym.values())
 
         if isinstance(patch.get("terminology_ledger"), list):
             by_term = {t.canonical: t for t in self.terminology_ledger}
             for item in patch["terminology_ledger"]:
-                entry = TerminologyEntry.model_validate(item)
+                if isinstance(item, dict):
+                    item_dict = dict(item)
+                    if not item_dict.get("canonical"):
+                        for alias in ("term", "name"):
+                            if isinstance(item_dict.get(alias), str) and item_dict[alias].strip():
+                                item_dict["canonical"] = item_dict[alias].strip()
+                                break
+                    if not item_dict.get("first_use_definition"):
+                        for alias in ("definition", "desc", "description", "meaning"):
+                            if isinstance(item_dict.get(alias), str) and item_dict[alias].strip():
+                                item_dict["first_use_definition"] = item_dict[alias].strip()
+                                break
+                    entry = TerminologyEntry.model_validate(item_dict)
+                else:
+                    entry = TerminologyEntry.model_validate(item)
                 by_term[entry.canonical] = entry
             self.terminology_ledger = list(by_term.values())
 

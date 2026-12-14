@@ -24,12 +24,13 @@
    | `jet` / `rainbow` 彩虹色图或无 colorbar | 亮度非单调制造伪峰，色盲不可辨 | **`viridis` / `cividis` / `RdBu_r`** + 带单位 colorbar |
    | 颜色超过 7 种 / 跨图同变量不同色 | 超出记忆容量，跨图对照极难 | 建全局 `palette` 锁定配色，>6 类改直接标注或拆子图 |
    | 误差棒/阴影不交代类型 | 审稿人无法判断是 SD / SEM 还是 95% CI | 图注必写误差定义、样本量 `n` 与检验口径 |
-5. **绘前「图型 + 配色方案」交互挑选门禁（必调 `confirm_step`）**：
-   - 凡准备调用 `python_sandbox(purpose="plotting")` 正式出图前，**除非用户在当前对话中已明确同时指定了图型与配色风格**，否则**必须先调用 `confirm_step`** 弹出交互式选择卡片，把选择权交给学生：
-     - `step_title` 示例：`选择绘图类型与配色方案`；
-     - `summary` 中清晰列出：① 基于数据剖析的**推荐主图型**与**备选图型**（及被拦截的误导图型原因）；② 内置可选学术配色方案（`okabe_ito` 色盲经典 / `nature_npg` Nature 顶刊冷暖 / `academic_blue_violet` 冰川蓝紫清雅 / `muted_morandi` 低饱和莫兰迪 / `science_aaas` Science 沉稳 / `grayscale_print` 黑白打印高对比）；
-     - `options` 提供 **3–5 个一键组合选项**（覆盖至少 2 种图型与至少 3 种配色，第 1 项为首选推荐），并保持 `allow_custom_input: true` 方便学生自由混搭（如“选小提琴图 + Nature NPG 配色”或自定义色号）。
-   - 用户确认后，将选定配色传入 `cps.setup_academic_style(..., palette="<所选key>")` 并在全篇所有图表保持同一配色口径。
+5. **绘前「图型 + 视觉风格 + 颜色搭配」交互选项卡门禁（含 AI 智能推荐）**：
+   - 凡准备调用 `python_sandbox(purpose="plotting")` 正式出图前，**除非学生在当前对话中已明确同时指定了图型、风格与配色**，否则**必须先停下来输出 ` ```visual-picker ` JSON 交互选项卡块**（前端会自动渲染为带真实色块预览、选项卡切换与「一键采用 AI 推荐」按钮的可视化卡片；API 模式可同时附带 `confirm_step`）：
+     - `ai_recommendation`：必须基于 `profile_dataset` 的样本量 `n`、分布特征与论证意图，给出推荐的 `chart_type`、`style`（`course` / `zh_core` / `ieee` / `nature`）、`palette`（`okabe_ito` / `nature_npg` / `academic_blue_violet` / `muted_morandi` / `science_aaas` / `grayscale_print`）以及一句话**AI 智能推荐理由**（如有拦截误导图型也一并说明）；
+     - `chart_types`：至少 2–3 个合法推荐/备选图型（第 1 个为首选并标 `recommended: true`）；
+     - `styles`：提供 3–4 种期刊/排版风格（`course`、`zh_core`、`ieee`、`nature`）；
+     - `palettes`：列出内置学术色板 `id`（`okabe_ito` / `nature_npg` / `academic_blue_violet` / `muted_morandi` / `science_aaas` / `grayscale_print`）并给首选标 `recommended: true`，前端自动展示真实色卡并支持自定义备注。
+   - 用户点击确认后，将选定风格与配色严格传入 `cps.setup_academic_style(lang="zh", journal="<所选style>", palette="<所选palette>")` 并在全篇所有图表保持同一配色口径。
 
 ## 2. 多面板证据链架构（1 张主图 = 1 个核心结果问题）
 需要多子图组合时，避免“纯镜像堆指标”（如 a: R²、b: R² 检验、c: MAPE、d: MAPE 检验），改为让各子图承担**互补的推断角色**：

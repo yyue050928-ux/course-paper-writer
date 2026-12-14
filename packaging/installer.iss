@@ -2,7 +2,7 @@
 ; Installs cleanly into per-user AppData (no administrator UAC required).
 
 #ifndef AppVersion
-  #define AppVersion "0.4.5"
+  #define AppVersion "0.4.6"
 #endif
 
 [Setup]

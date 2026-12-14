@@ -149,6 +149,12 @@ export const api = {
       body: JSON.stringify(payload),
     }),
 
+  setScenario: (sessionId: string, scenario: ScenarioType | null) =>
+    apiFetch<{ ok: boolean; state: SessionState }>(`/api/sessions/${sessionId}/scenario`, {
+      method: "PATCH",
+      body: JSON.stringify({ scenario }),
+    }),
+
   setCitationStyle: (sessionId: string, citation_style: CitationStyleType) =>
     apiFetch<{ ok: boolean; state: SessionState }>(`/api/sessions/${sessionId}/citation-style`, {
       method: "PATCH",
