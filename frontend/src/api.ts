@@ -14,6 +14,9 @@ import type {
   ScenarioType,
   SessionListItem,
   SessionState,
+  TextbookCandidate,
+  TextbookImportResponse,
+  TextbookSearchResponse,
   UploadedFileItem,
 } from "./types";
 
@@ -155,6 +158,12 @@ export const api = {
       body: JSON.stringify({ scenario }),
     }),
 
+  completeOnboarding: (sessionId: string, completed = true) =>
+    apiFetch<{ ok: boolean; state: SessionState }>(`/api/sessions/${sessionId}/onboarding`, {
+      method: "PATCH",
+      body: JSON.stringify({ completed }),
+    }),
+
   setCitationStyle: (sessionId: string, citation_style: CitationStyleType) =>
     apiFetch<{ ok: boolean; state: SessionState }>(`/api/sessions/${sessionId}/citation-style`, {
       method: "PATCH",
@@ -175,6 +184,21 @@ export const api = {
       body: form,
     });
   },
+
+  searchTextbooks: (
+    sessionId: string,
+    payload: { title: string; publisher?: string; author?: string; limit?: number }
+  ) =>
+    apiFetch<TextbookSearchResponse>(`/api/sessions/${sessionId}/textbooks/search`, {
+      method: "POST",
+      body: JSON.stringify(payload),
+    }),
+
+  importTextbook: (sessionId: string, book: Omit<TextbookCandidate, "id">) =>
+    apiFetch<TextbookImportResponse>(`/api/sessions/${sessionId}/textbooks/import`, {
+      method: "POST",
+      body: JSON.stringify(book),
+    }),
 
   resolveApproval: (
     requestId: string,

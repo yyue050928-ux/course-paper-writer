@@ -143,6 +143,10 @@ class ScenarioBody(BaseModel):
     scenario: ScenarioType | None = None
 
 
+class OnboardingBody(BaseModel):
+    completed: bool = True
+
+
 class CitationStyleBody(BaseModel):
     citation_style: CitationStyle
 
@@ -190,6 +194,30 @@ class TestConnectionBody(BaseModel):
     llm_api_key: str | None = Field(default=None, max_length=512)
     llm_base_url: str | None = Field(default=None, max_length=512)
     llm_model: str | None = Field(default=None, max_length=128)
+
+
+class TextbookSearchBody(BaseModel):
+    title: str = Field(min_length=1, max_length=240)
+    publisher: str = Field(default="", max_length=160)
+    author: str = Field(default="", max_length=160)
+    limit: int = Field(default=6, ge=1, le=12)
+
+
+class TextbookImportBody(BaseModel):
+    title: str = Field(min_length=1, max_length=300)
+    authors: list[str] = Field(default_factory=list)
+    publisher: str = Field(default="", max_length=200)
+    year: int | None = None
+    isbn: str = Field(default="", max_length=64)
+    doi: str = Field(default="", max_length=160)
+    ebook_status: str = Field(default="metadata_outline", max_length=40)
+    pdf_url: str = Field(default="", max_length=1024)
+    reader_url: str = Field(default="", max_length=1024)
+    description: str = Field(default="", max_length=2400)
+    toc: str = Field(default="", max_length=12000)
+    subjects: list[str] = Field(default_factory=list)
+    source: str = Field(default="", max_length=160)
+    formatted_citation: str = Field(default="", max_length=600)
 
 
 def _sse_pack(event: str, data: dict[str, Any]) -> str:
@@ -331,7 +359,7 @@ def create_app(
             raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="账号不存在或已失效。")
         return user
 
-    app = FastAPI(title="Course Paper Writer API", version="0.4.7")
+    app = FastAPI(title="Course Paper Writer API", version="0.4.8")
     app.add_middleware(
         CORSMiddleware,
         allow_origins=list(cfg.cors_origins),
@@ -896,6 +924,19 @@ def create_app(
         session_store.save_state(state, user_id=user.user_id)
         return {"ok": True, "state": state.model_dump()}
 
+    @app.patch("/api/sessions/{session_id}/onboarding")
+    async def update_onboarding(
+        session_id: str,
+        body: OnboardingBody,
+        user: UserRecord = Depends(get_current_user),
+    ) -> dict[str, Any]:
+        state = session_store.load_state(session_id, user_id=user.user_id)
+        if state is None:
+            raise HTTPException(status_code=404, detail="会话不存在或无权访问。")
+        state.project_meta.onboarding_completed = bool(body.completed)
+        session_store.save_state(state, user_id=user.user_id)
+        return {"ok": True, "state": state.model_dump()}
+
     @app.patch("/api/sessions/{session_id}/citation-style")
     async def update_citation_style(
         session_id: str,
@@ -944,6 +985,68 @@ def create_app(
         dest = dest_dir / safe_name
         dest.write_bytes(raw)
         return {"ok": True, "name": safe_name, "size": len(raw)}
+
+    @app.post("/api/sessions/{session_id}/textbooks/search")
+    async def search_session_textbooks(
+        session_id: str,
+        body: TextbookSearchBody,
+        user: UserRecord = Depends(get_current_user),
+    ) -> dict[str, Any]:
+        from course_paper_writer.tools.textbook_search import search_online_textbooks
+
+        state = session_store.load_state(session_id, user_id=user.user_id)
+        if state is None:
+            raise HTTPException(status_code=404, detail="会话不存在或无权访问。")
+        effective_cfg, _ = resolve_user_cfg(user)
+        return await search_online_textbooks(
+            title=body.title,
+            publisher=body.publisher,
+            author=body.author,
+            limit=body.limit,
+            citation_style=state.project_meta.citation_style,
+            contact_email=effective_cfg.academic_contact_email,
+            web_search_provider=effective_cfg.web_search_provider,
+            web_search_api_key=effective_cfg.web_search_api_key,
+        )
+
+    @app.post("/api/sessions/{session_id}/textbooks/import")
+    async def import_session_textbook(
+        session_id: str,
+        body: TextbookImportBody,
+        user: UserRecord = Depends(get_current_user),
+    ) -> dict[str, Any]:
+        from course_paper_writer.tools.textbook_search import import_textbook_to_session
+
+        state = session_store.load_state(session_id, user_id=user.user_id)
+        if state is None:
+            raise HTTPException(status_code=404, detail="会话不存在或无权访问。")
+        upload_dir = cfg.uploads_dir / session_id
+        imported = await import_textbook_to_session(
+            book=body.model_dump(),
+            session_upload_dir=upload_dir,
+            citation_style=state.project_meta.citation_style,
+        )
+        ref = state.add_reference(
+            formatted_citation=imported.get("formatted_citation", ""),
+            title=imported.get("title", ""),
+            authors=imported.get("authors") or [],
+            year=imported.get("year"),
+            doi=imported.get("doi") or "",
+            source="academic_search",
+            verification_note="用户在线检索并导入的课程参考教材",
+        )
+        session_store.save_state(state, user_id=user.user_id)
+        files = [
+            {"name": p.name, "size": p.stat().st_size}
+            for p in (sorted(upload_dir.iterdir()) if upload_dir.is_dir() else [])
+            if p.is_file()
+        ]
+        return {
+            **imported,
+            "ref_index": ref.ref_index,
+            "files": files,
+            "state": state.model_dump(),
+        }
 
     @app.get("/api/sessions/{session_id}/artifacts/{kind}/{filename}")
     async def download_artifact(
@@ -997,6 +1100,9 @@ def create_app(
         state = session_store.load_state(session_id, user_id=user.user_id)
         if state is None:
             raise HTTPException(status_code=404, detail="会话不存在或无权访问。")
+        if not state.project_meta.onboarding_completed:
+            state.project_meta.onboarding_completed = True
+            session_store.save_state(state, user_id=user.user_id)
 
         effective_cfg, _ = resolve_user_cfg(user)
         if effective_cfg.llm_provider in CLI_PROVIDER_IDS:
@@ -1157,6 +1263,9 @@ def create_app(
         assets_dir = dist_dir / "assets"
         if assets_dir.is_dir():
             app.mount("/assets", StaticFiles(directory=str(assets_dir)), name="assets")
+        previews_dir = dist_dir / "visual-previews"
+        if previews_dir.is_dir():
+            app.mount("/visual-previews", StaticFiles(directory=str(previews_dir)), name="visual-previews")
 
         @app.get("/{full_path:path}")
         async def serve_spa(full_path: str) -> FileResponse:

@@ -250,6 +250,41 @@
       }
     },
     {
+      "name": "textbook_search",
+      "description": "根据用户提供的课程教材「书名 + 出版社（及可选作者）」并发检索中国大陆及国际公开电子书与书目库（微信读书中文电子书、豆瓣读书大陆权威出版社/ISBN/完整章节目录、OpenAlex OA Books、CrossRef Books、Google Books、Open Library 等），查找相关在线电子书籍（开放获取 PDF 直链、正版中文在线电子书阅读链接、权威 ISBN/出版年份、教材内容简介与全书章节目录），并可一键将开放电子书 PDF 及含章节目录的结构化教材档案导入当前会话课程资料库与参考文献账本 [M]。",
+      "parameters": {
+        "type": "object",
+        "properties": {
+          "title": {
+            "type": "string",
+            "description": "教材书名（如 '计算机网络（第8版）'、'高等数学'、'Computer Systems: A Programmer\\'s Perspective'）。"
+          },
+          "publisher": {
+            "type": "string",
+            "description": "可选：出版社名称（如 '电子工业出版社'、'高等教育出版社'、'机械工业出版社'、'Springer'），用于精准匹配教材版本。"
+          },
+          "author": {
+            "type": "string",
+            "description": "可选：主编或第一作者姓名（如 '谢希仁'、'同济大学数学科学学院'）。"
+          },
+          "limit": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 12,
+            "default": 6,
+            "description": "返回候选电子书条数上限。"
+          },
+          "save_top_match": {
+            "type": "boolean",
+            "default": true,
+            "description": "是否自动将首位高匹配电子书（含可下载的开放获取电子书 PDF 及结构化教材档案）保存到当前会话课程资料目录并登记为标准教材参考文献 [M]。"
+          }
+        },
+        "required": ["title"],
+        "additionalProperties": false
+      }
+    },
+    {
       "name": "verify_references",
       "description": "对论文/报告中的参考文献执行多源（CrossRef + OpenAlex）字段级交叉核验：逐条校验 DOI 可解析性、标题核心词、作者顺序与人数、年份/卷期与页码，按 Critical/Warning/Verified/Unverifiable 分级并输出修正后的规范引文。",
       "parameters": {

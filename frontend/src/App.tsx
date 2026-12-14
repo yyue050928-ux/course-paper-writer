@@ -1,13 +1,9 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import {
   ArrowUp,
-  BookOpenText,
   Check,
   ChevronDown,
   ChevronRight,
-  Cpu,
-  FileText,
-  FlaskConical,
   GraduationCap,
   Loader2,
   PanelRightClose,
@@ -27,6 +23,14 @@ import { ConfirmStepCard } from "./components/ConfirmStepCard";
 import { InspectorPanel } from "./components/InspectorPanel";
 import { LaunchTransition } from "./components/LaunchTransition";
 import { MarkdownView } from "./components/MarkdownView";
+import {
+  ALL_STARTER_PROMPTS,
+  getScenarioTemplateLabel,
+  SessionOnboardingModal,
+  SPECIALIST_QUICK_ACTIONS,
+  type OnboardingStep,
+  type StarterCardSpec,
+} from "./components/SessionOnboardingModal";
 import { SettingsModal } from "./components/SettingsModal";
 import { Sidebar } from "./components/Sidebar";
 import { useDesktopWindow, WindowControls } from "./components/WindowControls";
@@ -51,205 +55,44 @@ import type {
   SessionListItem,
   SessionState,
   SpecialistSkillType,
+  TextbookCandidate,
   ToolTraceItem,
   UploadedFileItem,
 } from "./types";
 import {
   CITATION_STYLE_LABELS,
   DISCIPLINE_LABELS,
-  DISCIPLINE_OPTIONS,
   SCENARIO_LABELS,
   SPECIALIST_SKILL_LABELS,
   TOOL_LABELS,
   WORKFLOW_STAGES,
 } from "./types";
 
-function getScenarioTemplateLabel(scenario?: ScenarioType | null): string {
-  switch (scenario) {
-    case "term_paper":
-      return "结课论文要求模板";
-    case "course_design":
-      return "课程设计要求模板";
-    case "lab_report":
-      return "实验报告要求模板";
-    case "polish_and_defense":
-      return "论文 / 课设 / 实验报告要求模板";
-    default:
-      return "结课论文 / 课设 / 实验报告要求模板";
+const ONBOARDED_SESSIONS_KEY = "cpw_onboarded_sessions_v1";
+
+function loadOnboardedSessionIds(): Set<string> {
+  try {
+    const raw = localStorage.getItem(ONBOARDED_SESSIONS_KEY);
+    if (!raw) return new Set();
+    const parsed = JSON.parse(raw);
+    return Array.isArray(parsed) ? new Set(parsed.filter((x): x is string => typeof x === "string")) : new Set();
+  } catch {
+    return new Set();
   }
 }
 
-interface StarterCardSpec {
-  id: string;
-  scenario: ScenarioType;
-  title: string;
-  desc: string;
-  prompt: string;
-  icon: typeof BookOpenText;
-  accent: string;
+function saveOnboardedSessionIds(ids: Set<string>): void {
+  try {
+    localStorage.setItem(ONBOARDED_SESSIONS_KEY, JSON.stringify(Array.from(ids).slice(-200)));
+  } catch {
+    // ignore storage quota errors
+  }
 }
 
-function getStarterCards(discipline: DisciplineType): StarterCardSpec[] {
-  if (discipline === "humanities") {
-    return [
-      {
-        id: "humanities_term_paper",
-        scenario: "term_paper",
-        title: "文史哲法专题论文",
-        desc: "一手文本/史料精读卡 · 区分原述与分析 · 学术史脉络图与严谨思辨论证",
-        prompt: "我想撰写一篇文史哲法课程专题论文，课程名称、选题方向与字数要求是：",
-        icon: BookOpenText,
-        accent: "from-claude-500/15 to-amber-500/10 text-claude-700 ring-claude-200/80",
-      },
-      {
-        id: "humanities_lit_review",
-        scenario: "term_paper",
-        title: "文献综述与学术史脉络",
-        desc: "多篇论文精读拆解 · 按流派构建对比表 · 引文多源核验与术语账本锁定",
-        prompt: "我想围绕课程议题撰写文献综述（请加载 literature_card），课程、议题与参考资料范围是：",
-        icon: FlaskConical,
-        accent: "from-amber-600/15 to-orange-500/10 text-amber-800 ring-amber-200/80",
-      },
-      {
-        id: "humanities_polish",
-        scenario: "polish_and_defense",
-        title: "反防御精修与课堂汇报 PPT",
-        desc: "去空心抒情与 AI 套话 · 12 轴一致性对账 · 直出可编辑 16:9 答辩 PPT",
-        prompt: "我想对文史哲法课程论文初稿进行润色精修并规划课堂展示 PPT，课程与具体修改要求是：",
-        icon: Cpu,
-        accent: "from-claude-500/15 to-orange-500/10 text-claude-700 ring-claude-200/80",
-      },
-    ];
-  }
-  if (discipline === "econ_mgmt") {
-    return [
-      {
-        id: "econ_term_paper",
-        scenario: "term_paper",
-        title: "经管实证 / 案例结课论文",
-        desc: "课件理论锚定 · 三线回归表与稳健性检验 · 严守相关性与因果边界",
-        prompt: "我想撰写一篇经管社科课程结课论文，课程名称、研究议题与实证/案例方向是：",
-        icon: BookOpenText,
-        accent: "from-claude-500/15 to-amber-500/10 text-claude-700 ring-claude-200/80",
-      },
-      {
-        id: "econ_data_report",
-        scenario: "lab_report",
-        title: "计量 / 问卷数据分析报告",
-        desc: "先剖析样本量与缺失值 · 拦截误导图型 · Python 统计检验与规范可视化",
-        prompt: "我有一份经管社科课程的实证/调研数据需要分析（请加载 data_viz_advisor），课程、数据情况与分析目标是：",
-        icon: FlaskConical,
-        accent: "from-amber-600/15 to-orange-500/10 text-amber-800 ring-amber-200/80",
-      },
-      {
-        id: "econ_course_design",
-        scenario: "course_design",
-        title: "商业建模 / 运筹评价课设",
-        desc: "AHP/TOPSIS/博弈/优化多模型对比 · 灵敏度检验与可落地管理对策",
-        prompt: "我正在做经管类综合评价/运筹决策课程设计（请加载 math_modeling），题目与具体要求是：",
-        icon: Cpu,
-        accent: "from-claude-500/15 to-orange-500/10 text-claude-700 ring-claude-200/80",
-      },
-    ];
-  }
-  if (discipline === "science") {
-    return [
-      {
-        id: "science_lab_report",
-        scenario: "lab_report",
-        title: "理化生实验与不确定度分析",
-        desc: "先剖析数据与独立样本 n · Python A/B 类不确定度实算 · 方向性物理误差归因",
-        prompt: "我想撰写一份理科实验报告（需数据处理与不确定度/误差分析），实验名称、原始数据与具体要求是：",
-        icon: FlaskConical,
-        accent: "from-amber-600/15 to-orange-500/10 text-amber-800 ring-amber-200/80",
-      },
-      {
-        id: "science_term_paper",
-        scenario: "term_paper",
-        title: "理科专题论文与数学建模",
-        desc: "机理推导与符号表锁定 · 多面板证据链出图 · 灰度验证与 LaTeX 规范预检",
-        prompt: "我想撰写一篇理科课程论文/数学建模报告，课程名称、题目与核心要求是：",
-        icon: BookOpenText,
-        accent: "from-claude-500/15 to-amber-500/10 text-claude-700 ring-claude-200/80",
-      },
-      {
-        id: "science_course_design",
-        scenario: "course_design",
-        title: "数值仿真与算法建模设计",
-        desc: "12 类问题拆解 · 精确/启发式多模型决策矩阵 · 灵敏度检验与四轮终审",
-        prompt: "我正在做理科数值仿真/数学建模大作业（请加载 math_modeling），题目、约束条件与求解要求是：",
-        icon: Cpu,
-        accent: "from-claude-500/15 to-orange-500/10 text-claude-700 ring-claude-200/80",
-      },
-    ];
-  }
-  return [
-    {
-      id: "default_term_paper",
-      scenario: "term_paper",
-      title: "课程结课论文",
-      desc: "学科分流先行 · 文献精读与字段交叉核验 · 反防御主线分章撰写与四轮终审",
-      prompt: "我想撰写一篇课程结课论文，课程名称、选题方向与字数要求是：",
-      icon: BookOpenText,
-      accent: "from-claude-500/15 to-amber-500/10 text-claude-700 ring-claude-200/80",
-    },
-    {
-      id: "default_lab_report",
-      scenario: "lab_report",
-      title: "实验报告与误差分析",
-      desc: "先剖析数据与样本量 n · 拦截错误图型 · Python 不确定度实算与多面板出图",
-      prompt: "我想撰写一份实验报告，实验名称、原始数据（或已上传文件）与分析要求是：",
-      icon: FlaskConical,
-      accent: "from-amber-600/15 to-orange-500/10 text-amber-800 ring-amber-200/80",
-    },
-    {
-      id: "default_course_design",
-      scenario: "course_design",
-      title: "课程设计报告",
-      desc: "源码/SQL 语义锚定 · 多方案选型对比 · 学术架构示意图与需求↔测试闭环",
-      prompt: "我想撰写一份课程设计报告，课程名称、设计题目与技术/方案要求是：",
-      icon: Cpu,
-      accent: "from-claude-500/15 to-orange-500/10 text-claude-700 ring-claude-200/80",
-    },
-  ];
-}
-
-const ALL_STARTER_PROMPTS = new Set<string>(
-  (["", "humanities", "econ_mgmt", "science"] as DisciplineType[]).flatMap((d) =>
-    getStarterCards(d).map((c) => c.prompt)
-  )
-);
-
-const SPECIALIST_QUICK_ACTIONS: ReadonlyArray<{ label: string; prompt: string }> = [
-  {
-    label: "文献精读卡",
-    prompt: "请加载 literature_card，对我上传的参考论文建立严格溯源的文献精读卡（含痛点、方法拆解、证据链矩阵与[分析]批判审视）。",
-  },
-  {
-    label: "数据剖析 & 多面板绘图",
-    prompt: "请加载 data_viz_advisor，先剖析我上传的实验数据表（样本量 n、分布与异常值），再推荐最合适的图型并用 Python 绘制带对齐标签和灰度检查的科研图。",
-  },
-  {
-    label: "学术架构 / 机理示意图",
-    prompt: "请加载 diagram_architect，基于我的源码/方法说明设计一张清晰克制的系统架构图或概念框架图（剔除无关工程脚手架，输出 Mermaid 或高清 SVG）。",
-  },
-  {
-    label: "数学建模选型",
-    prompt: "请加载 math_modeling，帮我拆解这道课程建模题的数学本质，并给出至少 2 个候选模型对比矩阵与适用边界：",
-  },
-  {
-    label: "引文多源核验",
-    prompt: "请加载 citation_verifier 并调用 verify_references，逐条核验以下参考文献的 DOI、作者顺序、年份与卷期页码：",
-  },
-  {
-    label: "反防御去 AI 味",
-    prompt: "请加载 anti_defensive_polish，按五层诊断重构以下初稿的主文叙事与讨论情态词，消除心虚表达与 AI 套话（不改真实数据）：",
-  },
-  {
-    label: "盲审终审 & 答辩 PPT",
-    prompt: "请加载 rubric_peer_review 与 polish_and_defense，执行四轮门禁与 12 轴一致性终审，并用 export_defense_pptx 生成可编辑答辩 PPT 与高频 Q&A。",
-  },
-];
+const ALL_TEMPLATE_PROMPTS = new Set<string>([
+  ...Array.from(ALL_STARTER_PROMPTS),
+  ...SPECIALIST_QUICK_ACTIONS.map((a) => a.prompt),
+]);
 
 function ToolTraceChip({ trace }: { trace: ToolTraceItem }) {
   const [open, setOpen] = useState(false);
@@ -324,7 +167,6 @@ export default function App() {
   >(null);
   const [loadingCliQuotas, setLoadingCliQuotas] = useState(false);
   const autoQuotaFetchedRef = useRef(false);
-  const [showDisciplineMenu, setShowDisciplineMenu] = useState(false);
   const desktopWin = useDesktopWindow();
   const [reasoningEffort, setReasoningEffort] = useState<ReasoningEffort>(loadStoredEffort);
   const reasoningEffortRef = useRef<ReasoningEffort>(reasoningEffort);
@@ -334,17 +176,41 @@ export default function App() {
   );
 
   const [input, setInput] = useState("");
-  const [selectedStarterId, setSelectedStarterId] = useState("");
-  const [selectedQuickActionLabel, setSelectedQuickActionLabel] = useState("");
+  const [sessionBootstrapped, setSessionBootstrapped] = useState(false);
+  const [onboardingStep, setOnboardingStep] = useState<OnboardingStep>(1);
+  const [pendingDiscipline, setPendingDiscipline] = useState<DisciplineType>("");
+  const [pendingScenario, setPendingScenario] = useState<ScenarioType | null>(null);
+  const [selectedTaskTitle, setSelectedTaskTitle] = useState("");
+  const [onboardedSessionIds, setOnboardedSessionIds] = useState<Set<string>>(loadOnboardedSessionIds);
+  const [blankOnboardingDone, setBlankOnboardingDone] = useState(false);
   const [streaming, setStreaming] = useState(false);
   const [uploading, setUploading] = useState(false);
   const [dragOver, setDragOver] = useState(false);
   const [toast, setToast] = useState("");
+  const [textbookTitle, setTextbookTitle] = useState("");
+  const [textbookPublisher, setTextbookPublisher] = useState("");
+  const [searchingTextbooks, setSearchingTextbooks] = useState(false);
+  const [textbookSearched, setTextbookSearched] = useState(false);
+  const [textbookResults, setTextbookResults] = useState<TextbookCandidate[]>([]);
+  const [importingTextbookId, setImportingTextbookId] = useState("");
+  const [importedTextbookIds, setImportedTextbookIds] = useState<string[]>([]);
 
   const abortRef = useRef<AbortController | null>(null);
   const bottomRef = useRef<HTMLDivElement | null>(null);
   const composerFileRef = useRef<HTMLInputElement | null>(null);
   const composerTextareaRef = useRef<HTMLTextAreaElement | null>(null);
+  const ensureSessionPromiseRef = useRef<Promise<string> | null>(null);
+
+  const markSessionOnboarded = useCallback((sid: string) => {
+    if (!sid) return;
+    setOnboardedSessionIds((prev) => {
+      if (prev.has(sid)) return prev;
+      const next = new Set(prev);
+      next.add(sid);
+      saveOnboardedSessionIds(next);
+      return next;
+    });
+  }, []);
 
   const notify = (msg: string) => {
     setToast(msg);
@@ -382,8 +248,16 @@ export default function App() {
     setFiles([]);
     setArtifacts([]);
     setApprovalMode("confirm");
-    setSelectedStarterId("");
-    setSelectedQuickActionLabel("");
+    setOnboardingStep(1);
+    setPendingDiscipline("");
+    setPendingScenario(null);
+    setSelectedTaskTitle("");
+    setBlankOnboardingDone(false);
+    setTextbookTitle("");
+    setTextbookPublisher("");
+    setTextbookResults([]);
+    setTextbookSearched(false);
+    setImportedTextbookIds([]);
   }, []);
 
   const loadSessionDetail = useCallback(async (sid: string) => {
@@ -394,8 +268,25 @@ export default function App() {
     setFiles(detail.files);
     setArtifacts(detail.artifacts);
     setApprovalMode(detail.approval_mode);
-    setSelectedStarterId("");
-    setSelectedQuickActionLabel("");
+    const disc = detail.state.project_meta.discipline || "";
+    const scen = detail.state.scenario;
+    setPendingDiscipline(disc);
+    setPendingScenario(scen);
+    setSelectedTaskTitle(scen ? SCENARIO_LABELS[scen] : "");
+    if (detail.messages.length === 0 && !detail.state.project_meta.onboarding_completed) {
+      if (scen) {
+        setOnboardingStep(3);
+      } else if (disc || detail.state.project_meta.discipline_confirmed) {
+        setOnboardingStep(2);
+      } else {
+        setOnboardingStep(1);
+      }
+    }
+    setTextbookTitle("");
+    setTextbookPublisher("");
+    setTextbookResults([]);
+    setTextbookSearched(false);
+    setImportedTextbookIds([]);
   }, []);
 
   const refreshSessions = useCallback(async () => {
@@ -409,9 +300,40 @@ export default function App() {
       const created = await api.createSession(scenario ? { scenario } : undefined);
       await refreshSessions();
       await loadSessionDetail(created.session_id);
+      if (!scenario) {
+        setOnboardingStep(1);
+        setPendingDiscipline("");
+        setPendingScenario(null);
+        setSelectedTaskTitle("");
+        setInput("");
+      }
       return created.session_id;
     },
     [loadSessionDetail, refreshSessions]
+  );
+
+  const ensureActiveSessionSilent = useCallback(
+    async (initPayload?: {
+      discipline?: DisciplineType;
+      discipline_confirmed?: boolean;
+      scenario?: ScenarioType | null;
+    }): Promise<string> => {
+      if (activeSessionId) return activeSessionId;
+      if (ensureSessionPromiseRef.current) return ensureSessionPromiseRef.current;
+      const p = (async () => {
+        const created = await api.createSession(initPayload);
+        setActiveSessionId(created.session_id);
+        setSessionState(created.state);
+        setApprovalMode(created.approval_mode);
+        await refreshSessions();
+        return created.session_id;
+      })().finally(() => {
+        ensureSessionPromiseRef.current = null;
+      });
+      ensureSessionPromiseRef.current = p;
+      return p;
+    },
+    [activeSessionId, refreshSessions]
   );
 
   // Seamless passwordless workspace bootstrap (desktop local user or isolated web guest)
@@ -481,6 +403,8 @@ export default function App() {
         }
       } catch (err) {
         notify(err instanceof Error ? err.message : "加载会话失败");
+      } finally {
+        setSessionBootstrapped(true);
       }
     })();
   }, [user, refreshSessions, loadSessionDetail, clearActiveSession, refreshCliQuotas]);
@@ -528,10 +452,7 @@ export default function App() {
   }, []);
 
   const handleUploadFiles = async (fileList: FileList | File[]) => {
-    let sid = activeSessionId;
-    if (!sid) {
-      sid = await createAndOpenSession();
-    }
+    const sid = await ensureActiveSessionSilent();
     setUploading(true);
     try {
       const arr = Array.from(fileList);
@@ -604,27 +525,6 @@ export default function App() {
     }
   };
 
-  const handleDisciplineChange = async (discipline: DisciplineType) => {
-    setShowDisciplineMenu(false);
-    setSelectedStarterId("");
-    let sid = activeSessionId;
-    if (!sid) {
-      sid = await createAndOpenSession();
-    }
-    try {
-      const res = await api.setDiscipline(sid, { discipline, confirmed: Boolean(discipline) });
-      setSessionState(res.state);
-      await refreshSessions();
-      if (discipline) {
-        notify(`已切换学科大类：${DISCIPLINE_LABELS[discipline]}，将自动适配写作范式与图表规范`);
-      } else {
-        notify("已重置为未指定学科，Agent 将在开写前主动向你确认");
-      }
-    } catch (err) {
-      notify(err instanceof Error ? err.message : "更新学科大类失败");
-    }
-  };
-
   const focusComposerEnd = (nextValue?: string) => {
     window.requestAnimationFrame(() => {
       const el = composerTextareaRef.current;
@@ -635,31 +535,174 @@ export default function App() {
     });
   };
 
-  const handleSelectStarterCard = async (card: StarterCardSpec) => {
+  const handleOnboardingSelectDiscipline = async (discipline: DisciplineType) => {
+    setPendingDiscipline(discipline);
+    setSelectedTaskTitle("");
+    setOnboardingStep(2);
     try {
-      if (!activeSessionId) {
-        await createAndOpenSession(card.scenario);
-      } else {
-        const res = await api.setScenario(activeSessionId, card.scenario);
-        setSessionState(res.state);
-        await refreshSessions();
-      }
-      setSelectedStarterId(card.id);
-      setSelectedQuickActionLabel("");
+      const sid = await ensureActiveSessionSilent({
+        discipline,
+        discipline_confirmed: Boolean(discipline),
+      });
+      const res = await api.setDiscipline(sid, { discipline, confirmed: Boolean(discipline) });
+      setSessionState(res.state);
+      await refreshSessions();
+    } catch (err) {
+      notify(err instanceof Error ? err.message : "更新学科大类失败");
+    }
+  };
 
-      const trimmed = input.trim();
-      const shouldFillTemplate = !trimmed || ALL_STARTER_PROMPTS.has(trimmed);
-      if (shouldFillTemplate) {
-        setInput(card.prompt);
-        focusComposerEnd(card.prompt);
+  const applyTaskSelection = async (opts: {
+    scenario: ScenarioType;
+    title: string;
+    prompt: string;
+  }) => {
+    setPendingScenario(opts.scenario);
+    setSelectedTaskTitle(opts.title);
+    const trimmed = input.trim();
+    if (!trimmed || ALL_TEMPLATE_PROMPTS.has(trimmed)) {
+      setInput(opts.prompt);
+    }
+    setOnboardingStep(3);
+    try {
+      const sid = await ensureActiveSessionSilent({
+        discipline: pendingDiscipline,
+        discipline_confirmed: Boolean(pendingDiscipline),
+        scenario: opts.scenario,
+      });
+      const res = await api.setScenario(sid, opts.scenario);
+      setSessionState(res.state);
+      await refreshSessions();
+    } catch (err) {
+      notify(err instanceof Error ? err.message : "切换写作任务失败");
+    }
+  };
+
+  const handleSelectStarterCard = (card: StarterCardSpec) => {
+    void applyTaskSelection({
+      scenario: card.scenario,
+      title: card.title,
+      prompt: card.prompt,
+    });
+  };
+
+  const handleSelectQuickAction = (act: {
+    label: string;
+    scenario: ScenarioType;
+    prompt: string;
+  }) => {
+    void applyTaskSelection({
+      scenario: act.scenario,
+      title: act.label,
+      prompt: act.prompt,
+    });
+  };
+
+  const handleCompleteOnboarding = async () => {
+    setBlankOnboardingDone(true);
+    if (activeSessionId) {
+      markSessionOnboarded(activeSessionId);
+    }
+    setSessionState((prev) =>
+      prev
+        ? {
+            ...prev,
+            project_meta: { ...prev.project_meta, onboarding_completed: true },
+          }
+        : prev
+    );
+    focusComposerEnd();
+    try {
+      const sid = await ensureActiveSessionSilent({
+        discipline: pendingDiscipline,
+        discipline_confirmed: Boolean(pendingDiscipline),
+        scenario: pendingScenario,
+      });
+      markSessionOnboarded(sid);
+      const res = await api.completeOnboarding(sid, true);
+      setSessionState(res.state);
+      await refreshSessions();
+    } catch (err) {
+      notify(err instanceof Error ? err.message : "保存引导状态失败");
+    }
+  };
+
+  const syncTextbookNoteIntoComposer = (title: string, publisher: string) => {
+    const cleanTitle = title.trim().replace(/^[《〈]+|[》〉]+$/g, "");
+    const cleanPub = publisher.trim();
+    if (!cleanTitle) return;
+    const noteLine = cleanPub
+      ? `参考教材：《${cleanTitle}》（${cleanPub}）`
+      : `参考教材：《${cleanTitle}》`;
+    setInput((prev) => {
+      if (prev.includes(`《${cleanTitle}》`)) return prev;
+      const cleaned = prev.replace(/\n?参考教材：《书名》（出版社）/g, "").trimEnd();
+      return cleaned ? `${cleaned}\n${noteLine}` : noteLine;
+    });
+  };
+
+  const handleSearchTextbooks = async () => {
+    const cleanTitle = textbookTitle.trim();
+    if (!cleanTitle) {
+      notify("请先输入教材书名，再点击在线查找电子书");
+      return;
+    }
+    setSearchingTextbooks(true);
+    setTextbookSearched(false);
+    try {
+      const sid = await ensureActiveSessionSilent({
+        discipline: pendingDiscipline,
+        discipline_confirmed: Boolean(pendingDiscipline),
+        scenario: pendingScenario,
+      });
+      const res = await api.searchTextbooks(sid, {
+        title: cleanTitle,
+        publisher: textbookPublisher.trim(),
+        limit: 6,
+      });
+      setTextbookResults(res.results || []);
+      setTextbookSearched(true);
+      if ((res.results || []).length > 0) {
+        const oaCount = (res.results || []).filter((b) => b.ebook_status === "oa_pdf").length;
+        notify(
+          oaCount > 0
+            ? `查找到 ${res.results.length} 本相关电子书籍（其中 ${oaCount} 本含开放全文 PDF），点击「导入教材」即可加入课程资料`
+            : `查找到 ${res.results.length} 本匹配教材电子书目与在线阅读源，点击「导入教材」即可入库`
+        );
       } else {
-        focusComposerEnd();
+        notify("公开电子书库暂未检索到同名条目，可直接将书名+出版社带入对话交由 Agent 核验");
       }
+    } catch (err) {
+      notify(err instanceof Error ? err.message : "在线查找电子书失败");
+    } finally {
+      setSearchingTextbooks(false);
+    }
+  };
+
+  const handleImportTextbook = async (book: TextbookCandidate) => {
+    if (importingTextbookId) return;
+    setImportingTextbookId(book.id);
+    try {
+      const sid = await ensureActiveSessionSilent({
+        discipline: pendingDiscipline,
+        discipline_confirmed: Boolean(pendingDiscipline),
+        scenario: pendingScenario,
+      });
+      const { id: _ignoreId, ...bookPayload } = book;
+      const res = await api.importTextbook(sid, bookPayload);
+      setFiles(res.files);
+      setSessionState(res.state);
+      setImportedTextbookIds((prev) => (prev.includes(book.id) ? prev : [...prev, book.id]));
+      syncTextbookNoteIntoComposer(book.title, book.publisher || textbookPublisher);
       notify(
-        `已选择「${card.title}」，建议上传课程课件、电子版教材（或填写书名+出版社）及${getScenarioTemplateLabel(card.scenario)}`
+        res.pdf_downloaded
+          ? `已下载《${res.title}》开放电子书 PDF 与教材档案至当前课程资料库`
+          : `已导入《${res.title}》电子教材档案与标准引文 [M] 至当前课程资料库`
       );
     } catch (err) {
-      notify(err instanceof Error ? err.message : "切换写作模块失败");
+      notify(err instanceof Error ? err.message : "导入电子教材失败");
+    } finally {
+      setImportingTextbookId("");
     }
   };
 
@@ -720,10 +763,13 @@ export default function App() {
       modelSettings?.has_effective_backend ?? modelSettings?.has_effective_api_key
     );
     if (modelSettings && !backendReady) {
+      if (textOverride) {
+        setInput(text);
+      }
       notify(
         health?.cli_backends_enabled
-          ? "请先在「模型设置」中配置 API Key 或切换为本地官方 CLI（Codex / Antigravity）"
-          : "请先在「模型设置」中填入大模型 API Key 再开始写作"
+          ? "已将你选定的方案填入输入框，请先在「模型设置」中配置 API Key 或切换为本地官方 CLI"
+          : "已将你选定的方案填入输入框，请先在「模型设置」中填入大模型 API Key 再发送"
       );
       setShowSettings(true);
       return;
@@ -731,8 +777,14 @@ export default function App() {
 
     let sid = activeSessionId;
     if (!sid) {
-      sid = await createAndOpenSession();
+      sid = await ensureActiveSessionSilent({
+        discipline: pendingDiscipline,
+        discipline_confirmed: Boolean(pendingDiscipline),
+        scenario: pendingScenario,
+      });
     }
+    markSessionOnboarded(sid);
+    setBlankOnboardingDone(true);
 
     if (!textOverride) setInput("");
 
@@ -1007,7 +1059,7 @@ export default function App() {
       />
 
       {/* Center Workspace */}
-      <main className="flex min-w-0 flex-1 flex-col overflow-hidden">
+      <main id="cpw-workspace-main" className="relative flex min-w-0 flex-1 flex-col overflow-hidden">
         {/* Minimalist Top Bar */}
         <header
           className={`pywebview-drag-region relative z-20 flex min-h-14 shrink-0 flex-wrap items-center justify-between gap-2 border-b border-stone-200/80 bg-white/55 py-2 pl-5 backdrop-blur-md ${
@@ -1028,50 +1080,12 @@ export default function App() {
                 {SCENARIO_LABELS[sessionState.scenario]}
               </span>
             )}
-            <div className="relative shrink-0">
-              <button
-                type="button"
-                onClick={() => setShowDisciplineMenu((v) => !v)}
-                className={`inline-flex items-center gap-1 whitespace-nowrap rounded-full px-2.5 py-0.5 text-[11px] font-medium transition ${
-                  sessionState?.project_meta.discipline
-                    ? "bg-stone-100 text-stone-700 ring-1 ring-stone-200/90 hover:bg-stone-200/70"
-                    : "bg-white/80 text-stone-500 ring-1 ring-claude-200/70 hover:text-claude-700"
-                }`}
-                title="点击设置或切换当前课程所属学科大类"
-              >
-                <GraduationCap className="h-3 w-3" />
-                {sessionState?.project_meta.discipline
-                  ? DISCIPLINE_LABELS[sessionState.project_meta.discipline]
-                  : "学科待定"}
-                <ChevronDown className="h-2.5 w-2.5 opacity-70" />
-              </button>
-              {showDisciplineMenu && (
-                <div className="glass-card absolute left-0 top-7 z-40 w-56 rounded-2xl border border-claude-200/90 p-1.5 shadow-xl">
-                  <div className="px-2.5 py-1 text-[10px] font-medium text-stone-400">选择课程学科大类</div>
-                  {DISCIPLINE_OPTIONS.map((opt) => {
-                    const active = sessionState?.project_meta.discipline === opt.key;
-                    return (
-                      <button
-                        key={opt.key}
-                        type="button"
-                        onClick={() => void handleDisciplineChange(opt.key)}
-                        className={`flex w-full items-center justify-between rounded-xl px-2.5 py-1.5 text-left text-xs transition ${
-                          active
-                            ? "bg-claude-50 font-semibold text-claude-700"
-                            : "text-stone-700 hover:bg-stone-50"
-                        }`}
-                      >
-                        <div>
-                          <div>{opt.label}</div>
-                          <div className="text-[10px] font-normal text-stone-400">{opt.hint}</div>
-                        </div>
-                        {active && <Check className="h-3.5 w-3.5 text-claude-600" />}
-                      </button>
-                    );
-                  })}
-                </div>
-              )}
-            </div>
+            {sessionState?.project_meta.discipline && (
+              <span className="inline-flex shrink-0 items-center gap-1 whitespace-nowrap rounded-full bg-stone-100 px-2.5 py-0.5 text-[11px] font-medium text-stone-700 ring-1 ring-stone-200/90">
+                <GraduationCap className="h-3 w-3 text-claude-600" />
+                {DISCIPLINE_LABELS[sessionState.project_meta.discipline]}
+              </span>
+            )}
           </div>
 
           <div className="flex shrink-0 items-center gap-2">
@@ -1140,233 +1154,63 @@ export default function App() {
           );
         })()}
 
-        {/* Scrollable Message Stream */}
+        {/* Step-by-Step Pop-up Onboarding Tabs (Subject -> What to Do -> Course Materials) */}
+        {sessionBootstrapped &&
+          messages.length === 0 &&
+          !sessionState?.project_meta.onboarding_completed &&
+          !(activeSessionId ? onboardedSessionIds.has(activeSessionId) : blankOnboardingDone) && (
+            <SessionOnboardingModal
+              step={onboardingStep}
+              discipline={sessionState?.project_meta.discipline ?? pendingDiscipline}
+              scenario={sessionState?.scenario ?? pendingScenario}
+              selectedTaskTitle={selectedTaskTitle}
+              files={files}
+              uploading={uploading}
+              textbookTitle={textbookTitle}
+              textbookPublisher={textbookPublisher}
+              searchingTextbooks={searchingTextbooks}
+              textbookSearched={textbookSearched}
+              textbookResults={textbookResults}
+              importingTextbookId={importingTextbookId}
+              importedTextbookIds={importedTextbookIds}
+              onStepChange={(nextStep) => setOnboardingStep(nextStep)}
+              onSelectDiscipline={(disc) => void handleOnboardingSelectDiscipline(disc)}
+              onSelectStarterCard={handleSelectStarterCard}
+              onSelectQuickAction={handleSelectQuickAction}
+              onTriggerFileUpload={() => composerFileRef.current?.click()}
+              onTextbookTitleChange={setTextbookTitle}
+              onTextbookPublisherChange={setTextbookPublisher}
+              onSearchTextbooks={() => void handleSearchTextbooks()}
+              onImportTextbook={(book) => void handleImportTextbook(book)}
+              onAttachUnfoundTextbook={() => {
+                syncTextbookNoteIntoComposer(textbookTitle, textbookPublisher);
+                void handleCompleteOnboarding();
+                notify("已将教材书名与出版社带入对话输入框，进入对话窗后发送即可由 Agent 检索对齐");
+              }}
+              onComplete={() => void handleCompleteOnboarding()}
+            />
+          )}
+
+        {/* Scrollable Message Stream (Clean Chat Window — Previous 3 Onboarding Tabs Never Reappear Here) */}
         <div className="flex-1 overflow-y-auto px-6 py-6">
-          <div className="mx-auto max-w-[780px]">
+          <div className="mx-auto flex min-h-full max-w-[780px] flex-col">
             {messages.length === 0 ? (
-              <div className="py-10">
-                <div className="mb-8 text-center">
-                  <div className="mb-3 inline-flex items-center gap-1.5 rounded-full border border-claude-200/80 bg-white/80 px-3.5 py-1 text-[11px] font-medium text-claude-600 shadow-2xs">
-                    <Sparkles className="h-3.5 w-3.5 text-claude-500" />
-                    学科分流先行 · 文献精读与数据剖析 · 出版级图表与架构图 · 可编辑答辩 PPT
-                  </div>
-                  <h1 className="text-2xl font-bold tracking-tight text-stone-900">
-                    让每一篇
-                    <span className="brand-gradient-text mx-1.5">结课论文、实验报告与课程设计</span>
-                    更有章法
-                  </h1>
-                  <p className="mx-auto mt-2.5 max-w-lg text-xs leading-relaxed text-stone-500">
-                    先选学科大类与写作任务，再按提示上传课程课件、电子版教材（或填写书名+出版社）及要求模板——从大纲拍板到四轮终审与答辩 PPT 全程可控。
-                  </p>
+              <div
+                data-testid="clean-chat-window-ready"
+                className="my-auto flex flex-col items-center justify-center py-14 text-center"
+              >
+                <div className="brand-gradient-bg mb-3.5 flex h-11 w-11 items-center justify-center rounded-2xl text-white shadow-sm shadow-claude-300/45">
+                  <Sparkles className="h-5 w-5" />
                 </div>
-
-                {/* Pre-Creation Discipline Selector */}
-                <div className="glass-card mb-5 rounded-2xl p-3.5">
-                  <div className="mb-2.5 flex flex-wrap items-center justify-between gap-2 px-1">
-                    <div className="flex items-center gap-1.5 text-xs font-semibold text-stone-700">
-                      <GraduationCap className="h-3.5 w-3.5 text-claude-500" />
-                      <span>开始创作前：确认你的课程学科大类</span>
-                    </div>
-                    <span className="text-[11px] text-stone-400">
-                      {sessionState?.project_meta.discipline
-                        ? `已锁定：${DISCIPLINE_LABELS[sessionState.project_meta.discipline]}（自动定制写作结构、图表与终审标准）`
-                        : "不提前选择也可直接发消息，Agent 会在开写前向你提问确认"}
-                    </span>
-                  </div>
-                  <div className="flex flex-wrap gap-2">
-                    {DISCIPLINE_OPTIONS.map((opt) => {
-                      const active = sessionState?.project_meta.discipline === opt.key;
-                      return (
-                        <button
-                          key={opt.key}
-                          type="button"
-                          onClick={() => void handleDisciplineChange(active ? "" : opt.key)}
-                          className={`flex min-w-[126px] flex-1 flex-col items-start rounded-xl px-3 py-2 text-left transition ${
-                            active
-                              ? "brand-gradient-bg text-white shadow-sm shadow-claude-300/40"
-                              : "border border-stone-200/85 bg-white/80 text-stone-700 hover:border-claude-300 hover:bg-claude-50/50"
-                          }`}
-                        >
-                          <div className="flex w-full items-center justify-between gap-1 text-xs font-semibold">
-                            <span className="whitespace-nowrap">{opt.label}</span>
-                            {active && <Check className="h-3 w-3 shrink-0" />}
-                          </div>
-                          <span
-                            className={`mt-0.5 whitespace-nowrap text-[10px] ${
-                              active ? "text-white/85" : "text-stone-400"
-                            }`}
-                          >
-                            {opt.hint}
-                          </span>
-                        </button>
-                      );
-                    })}
-                  </div>
-                </div>
-
-                <div className="grid gap-3.5 sm:grid-cols-3">
-                  {getStarterCards(sessionState?.project_meta.discipline || "").map((card) => {
-                    const Icon = card.icon;
-                    const active = selectedStarterId
-                      ? selectedStarterId === card.id
-                      : sessionState?.scenario === card.scenario;
-                    return (
-                      <button
-                        key={card.id}
-                        type="button"
-                        aria-pressed={active}
-                        onClick={() => void handleSelectStarterCard(card)}
-                        className={`glass-card group flex flex-col items-start rounded-2xl p-4 text-left transition hover:-translate-y-0.5 hover:shadow-md ${
-                          active
-                            ? "border-claude-400/90 bg-claude-50/45 ring-2 ring-claude-300/60"
-                            : "hover:border-claude-300/80"
-                        }`}
-                      >
-                        <div className="mb-3 flex w-full items-center justify-between gap-2">
-                          <div
-                            className={`inline-flex h-9 w-9 items-center justify-center rounded-xl bg-gradient-to-br ring-1 ${card.accent}`}
-                          >
-                            <Icon className="h-4 w-4" />
-                          </div>
-                          {active && (
-                            <span className="inline-flex items-center gap-1 rounded-full bg-claude-100/90 px-2 py-0.5 text-[10px] font-semibold text-claude-700">
-                              <Check className="h-2.5 w-2.5" />
-                              已选
-                            </span>
-                          )}
-                        </div>
-                        <div className="text-sm font-semibold text-stone-800 group-hover:text-claude-700">
-                          {card.title}
-                        </div>
-                        <p className="mt-1.5 text-xs leading-relaxed text-stone-500">{card.desc}</p>
-                      </button>
-                    );
-                  })}
-                </div>
-
-                {(() => {
-                  const starterCards = getStarterCards(sessionState?.project_meta.discipline || "");
-                  const activeStarter = selectedStarterId
-                    ? starterCards.find((c) => c.id === selectedStarterId)
-                    : sessionState?.scenario
-                      ? starterCards.find((c) => c.scenario === sessionState.scenario)
-                      : undefined;
-                  const chosenTaskTitle =
-                    activeStarter?.title ||
-                    selectedQuickActionLabel ||
-                    (sessionState?.scenario ? SCENARIO_LABELS[sessionState.scenario] : "");
-                  if (!chosenTaskTitle) return null;
-
-                  const templateLabel = getScenarioTemplateLabel(
-                    activeStarter?.scenario ?? sessionState?.scenario
-                  );
-                  const appendTextbookHint = () => {
-                    const snippet = "参考教材：《书名》（出版社）";
-                    setInput((prev) => {
-                      if (prev.includes("参考教材：")) return prev;
-                      const next = prev.trim() ? `${prev.trimEnd()}\n${snippet}` : snippet;
-                      focusComposerEnd(next);
-                      return next;
-                    });
-                  };
-
-                  return (
-                    <div
-                      data-testid="material-upload-guide"
-                      className="glass-card mt-4 rounded-2xl border-claude-200/90 bg-gradient-to-br from-claude-50/65 via-white/90 to-amber-50/45 p-4"
-                    >
-                      <div className="flex flex-wrap items-center justify-between gap-2">
-                        <div className="flex flex-wrap items-center gap-2">
-                          <span className="inline-flex h-6 w-6 items-center justify-center rounded-lg bg-claude-100 text-claude-700">
-                            <UploadCloud className="h-3.5 w-3.5" />
-                          </span>
-                          <span className="text-xs font-semibold text-stone-800">
-                            已选「{chosenTaskTitle}」· 建议先上传 3 类核心课程资料
-                          </span>
-                          {files.length > 0 && (
-                            <span className="inline-flex items-center gap-1 rounded-full bg-emerald-50 px-2 py-0.5 text-[10px] font-medium text-emerald-700 ring-1 ring-emerald-200/80">
-                              <Check className="h-2.5 w-2.5" />
-                              已上传 {files.length} 份
-                            </span>
-                          )}
-                        </div>
-                        <div className="flex items-center gap-1.5">
-                          <button
-                            type="button"
-                            onClick={appendTextbookHint}
-                            className="rounded-lg border border-stone-200/90 bg-white/90 px-2.5 py-1 text-[11px] font-medium text-stone-600 transition hover:border-claude-300 hover:text-claude-700"
-                          >
-                            填写教材书名+出版社
-                          </button>
-                          <button
-                            type="button"
-                            disabled={uploading}
-                            onClick={() => composerFileRef.current?.click()}
-                            className="brand-gradient-bg inline-flex items-center gap-1 rounded-lg px-3 py-1 text-[11px] font-medium text-white shadow-xs transition hover:opacity-95 disabled:opacity-50"
-                          >
-                            <Paperclip className="h-3 w-3" />
-                            {uploading ? "上传中…" : "一键上传资料"}
-                          </button>
-                        </div>
-                      </div>
-
-                      <div className="mt-3 grid gap-2 sm:grid-cols-3">
-                        <div className="rounded-xl border border-stone-200/80 bg-white/85 px-3 py-2">
-                          <div className="flex items-center gap-1.5 text-[11px] font-semibold text-stone-800">
-                            <FileText className="h-3.5 w-3.5 text-claude-500" />
-                            <span>1. 课程课件</span>
-                          </div>
-                          <p className="mt-1 text-[11px] leading-relaxed text-stone-500">
-                            老师授课 PPT / PDF 讲义，用于对齐课程核心概念与术语口径。
-                          </p>
-                        </div>
-                        <div className="rounded-xl border border-stone-200/80 bg-white/85 px-3 py-2">
-                          <div className="flex items-center gap-1.5 text-[11px] font-semibold text-stone-800">
-                            <BookOpenText className="h-3.5 w-3.5 text-amber-600" />
-                            <span>2. 电子版教材 / 书名+出版社</span>
-                          </div>
-                          <p className="mt-1 text-[11px] leading-relaxed text-stone-500">
-                            上传电子教材 PDF，或直接在输入框写明教材「书名 + 出版社」。
-                          </p>
-                        </div>
-                        <div className="rounded-xl border border-stone-200/80 bg-white/85 px-3 py-2">
-                          <div className="flex items-center gap-1.5 text-[11px] font-semibold text-stone-800">
-                            <GraduationCap className="h-3.5 w-3.5 text-claude-600" />
-                            <span>3. {templateLabel}</span>
-                          </div>
-                          <p className="mt-1 text-[11px] leading-relaxed text-stone-500">
-                            任务书、评分细则（Rubric）或学院 Word / LaTeX 格式模板。
-                          </p>
-                        </div>
-                      </div>
-
-                      <p className="mt-2.5 text-[11px] text-stone-500">
-                        支持直接将文件拖入窗口或点击左下角回形针上传；手头暂缺部分资料也可直接发送，Agent 会按通用学术规范继续并在需要时提醒补齐。
-                      </p>
-                    </div>
-                  );
-                })()}
-
-                <div className="mt-4 flex flex-wrap items-center justify-center gap-2">
-                  {SPECIALIST_QUICK_ACTIONS.map((act) => (
-                    <button
-                      key={act.label}
-                      type="button"
-                      onClick={() => {
-                        setSelectedStarterId("");
-                        setSelectedQuickActionLabel(act.label);
-                        setInput(act.prompt);
-                        focusComposerEnd(act.prompt);
-                      }}
-                      className="rounded-full border border-claude-200/80 bg-white/80 px-3.5 py-1.5 text-[11px] font-medium text-stone-600 shadow-2xs transition hover:border-claude-300 hover:bg-stone-100/75 hover:text-claude-700"
-                    >
-                      {act.label}
-                    </button>
-                  ))}
-                </div>
+                <h3 className="text-base font-semibold tracking-tight text-stone-800">
+                  课程写作对话窗已就绪
+                </h3>
+                <p className="mt-1.5 max-w-md text-xs leading-relaxed text-stone-500">
+                  在下方输入框补充课程名称、具体题目或字数要求并按 Enter 发送即可开始协作；如需补传课件、电子教材或{getScenarioTemplateLabel(sessionState?.scenario)}，随时拖入窗口或点击左下角回形针。
+                </p>
 
                 {modelSettings && !(modelSettings.has_effective_backend ?? modelSettings.has_effective_api_key) && (
-                  <div className="mt-6 text-center">
+                  <div className="mt-5">
                     <button
                       type="button"
                       onClick={() => setShowSettings(true)}
@@ -1374,27 +1218,11 @@ export default function App() {
                     >
                       <SlidersHorizontal className="h-3.5 w-3.5 text-claude-500" />
                       {health?.cli_backends_enabled
-                        ? "首次使用请配置大模型 API Key，或直接连接本机 Codex / Antigravity 官方 CLI"
-                        : "首次使用请先配置你的大模型 API Key（支持 DeepSeek / 通义千问 / Kimi / OpenAI）"}
+                        ? "首次发消息前请配置大模型 API Key，或连接本机 Codex / Antigravity 官方 CLI"
+                        : "首次发消息前请先配置你的大模型 API Key（支持 DeepSeek / 通义千问 / Kimi / OpenAI）"}
                     </button>
                   </div>
                 )}
-
-                <div className="mt-7 flex items-center justify-center">
-                  <a
-                    href="https://github.com/yyue050928-ux"
-                    target="_blank"
-                    rel="noopener noreferrer"
-                    title="访问开源作者 GitHub 主页 (https://github.com/yyue050928-ux)"
-                    className="inline-flex items-center gap-1.5 rounded-full border border-claude-200/75 bg-white/75 px-3.5 py-1 text-[11px] text-stone-500 shadow-2xs backdrop-blur-sm transition hover:border-claude-300 hover:bg-stone-100/75 hover:text-claude-700"
-                  >
-                    <svg viewBox="0 0 16 16" fill="currentColor" className="h-3.5 w-3.5 shrink-0 text-stone-600" aria-hidden="true">
-                      <path d="M8 0C3.58 0 0 3.58 0 8c0 3.54 2.29 6.53 5.47 7.59.4.07.55-.17.55-.38 0-.19-.01-.82-.01-1.49-2.01.37-2.53-.49-2.69-.94-.09-.23-.48-.94-.82-1.13-.28-.15-.68-.52-.01-.53.63-.01 1.08.58 1.23.82.72 1.21 1.87.87 2.33.66.07-.52.28-.87.51-1.07-1.78-.2-3.64-.89-3.64-3.95 0-.87.31-1.59.82-2.15-.08-.2-.36-1.02.08-2.12 0 0 .67-.21 2.2.82.64-.18 1.32-.27 2-.27s1.36.09 2 .27c1.53-1.04 2.2-.82 2.2-.82.44 1.1.16 1.92.08 2.12.51.56.82 1.27.82 2.15 0 3.07-1.87 3.75-3.65 3.95.29.25.54.73.54 1.48 0 1.07-.01 1.93-.01 2.2 0 .21.15.46.55.38A8.01 8.01 0 0 0 16 8c0-4.42-3.58-8-8-8Z" />
-                    </svg>
-                    <span>GitHub 认证作者</span>
-                    <span className="font-semibold text-claude-700">@yyue050928-ux</span>
-                  </a>
-                </div>
               </div>
             ) : (
               <div className="space-y-6">

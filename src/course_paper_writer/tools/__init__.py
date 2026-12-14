@@ -17,6 +17,7 @@ from course_paper_writer.tools.file_parser import parse_file
 from course_paper_writer.tools.pptx_exporter import export_defense_pptx
 from course_paper_writer.tools.python_sandbox import run_python_sandbox
 from course_paper_writer.tools.ref_verifier import verify_references_batch
+from course_paper_writer.tools.textbook_search import import_textbook_to_session, search_online_textbooks
 from course_paper_writer.tools.web_search import search_web
 
 
@@ -197,6 +198,43 @@ class ToolRegistry:
                     )
                     item["ref_index"] = ref.ref_index
                 self.store.save_state(state)
+            return res
+
+        if name == "textbook_search":
+            res = await search_online_textbooks(
+                title=str(args.get("title", "")),
+                publisher=str(args.get("publisher") or ""),
+                author=str(args.get("author") or ""),
+                limit=int(args.get("limit", 6)),
+                citation_style=state.project_meta.citation_style,
+                contact_email=self.settings.academic_contact_email,
+                web_search_provider=self.settings.web_search_provider,
+                web_search_api_key=self.settings.web_search_api_key,
+            )
+            if res.get("ok") and bool(args.get("save_top_match", True)):
+                results_list = res.get("results") or []
+                if results_list:
+                    top_book = results_list[0]
+                    imported = await import_textbook_to_session(
+                        book=top_book,
+                        session_upload_dir=self.settings.uploads_dir / state.session_id,
+                        citation_style=state.project_meta.citation_style,
+                    )
+                    ref = state.add_reference(
+                        formatted_citation=imported.get("formatted_citation", ""),
+                        title=imported.get("title", ""),
+                        authors=imported.get("authors") or [],
+                        year=imported.get("year"),
+                        doi=imported.get("doi") or "",
+                        source="academic_search",
+                        verification_note="在线书目与电子书库检索核验教材",
+                    )
+                    top_book["ref_index"] = ref.ref_index
+                    res["imported_textbook"] = {
+                        **imported,
+                        "ref_index": ref.ref_index,
+                    }
+                    self.store.save_state(state)
             return res
 
         if name == "verify_references":

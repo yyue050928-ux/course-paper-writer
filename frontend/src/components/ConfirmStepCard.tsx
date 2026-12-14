@@ -69,7 +69,20 @@ export function ConfirmStepCard({ item, onResolve }: Props) {
 
       <div className="px-4 py-3">
         <div className="rounded-xl bg-white/90 px-3.5 py-2.5 ring-1 ring-stone-200/80">
-          <MarkdownView content={item.summary} />
+          <MarkdownView
+            content={item.summary}
+            visualPickerDisabled={submitting || Boolean(item.resolved)}
+            visualPickerCollapsed={Boolean(item.resolved)}
+            onVisualPick={(text) => {
+              if (submitting || item.resolved) return;
+              setSubmitting(true);
+              void onResolve(item.request_id, {
+                confirmed: true,
+                selected_option: "确认绘图风格与配色方案",
+                user_comment: text,
+              }).finally(() => setSubmitting(false));
+            }}
+          />
         </div>
 
         <div className="mt-3.5 flex flex-col gap-2">

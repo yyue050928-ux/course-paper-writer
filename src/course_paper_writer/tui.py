@@ -75,6 +75,7 @@ _TOOL_LABELS: dict[str, str] = {
     "file_parser": "解析课程文档",
     "profile_dataset": "剖析数据与选图顾问",
     "academic_search": "检索学术文献",
+    "textbook_search": "在线查找电子教材",
     "verify_references": "多源交叉核验引文",
     "web_search": "检索技术标准",
     "python_sandbox": "执行 Python 计算与绘图",
@@ -709,6 +710,10 @@ class CodexTerminalUI:
                 detail = str(args.get("file_path", ""))
             elif name in {"academic_search", "web_search"}:
                 detail = str(args.get("query", ""))[:48]
+            elif name == "textbook_search":
+                pub = str(args.get("publisher", "")).strip()
+                t_name = str(args.get("title", "")).strip()
+                detail = f"《{t_name}》({pub})"[:48] if pub else f"《{t_name}》"[:48]
             elif name == "python_sandbox":
                 detail = str(args.get("purpose", "statistics"))
             elif name in ("document_exporter", "export_defense_pptx"):
@@ -732,6 +737,8 @@ class CodexTerminalUI:
                     extra = f" · {base} · {ref}" if ref else f" · {base}"
                 elif name == "academic_search":
                     extra = f" · 命中 {res.get('count', len(res.get('results') or []))} 篇"
+                elif name == "textbook_search":
+                    extra = f" · 查找到 {res.get('count', len(res.get('results') or []))} 本电子书"
                 elif name == "python_sandbox":
                     files = res.get("generated_files") or []
                     extra = f" · 生成 {len(files)} 个文件" if files else " · 计算完成"

@@ -182,6 +182,7 @@ export interface ProjectMeta {
   course_name: string;
   discipline?: DisciplineType;
   discipline_confirmed?: boolean;
+  onboarding_completed?: boolean;
   major: string;
   title: string;
   target_word_count?: number | null;
@@ -270,6 +271,52 @@ export interface SessionListItem {
 export interface UploadedFileItem {
   name: string;
   size: number;
+}
+
+export type TextbookEbookStatus = "oa_pdf" | "online_reader" | "metadata_outline";
+
+export interface TextbookCandidate {
+  id: string;
+  title: string;
+  authors: string[];
+  publisher: string;
+  year?: number | null;
+  isbn: string;
+  doi: string;
+  ebook_status: TextbookEbookStatus;
+  pdf_url: string;
+  reader_url: string;
+  description: string;
+  toc?: string;
+  subjects: string[];
+  source: string;
+  formatted_citation: string;
+}
+
+export interface TextbookSearchResponse {
+  ok: boolean;
+  error?: string;
+  query: { title: string; publisher: string; author: string };
+  sources_queried: string[];
+  count: number;
+  results: TextbookCandidate[];
+}
+
+export interface TextbookImportResponse {
+  ok: boolean;
+  title: string;
+  authors: string[];
+  publisher: string;
+  year?: number | null;
+  isbn: string;
+  doi: string;
+  formatted_citation: string;
+  pdf_downloaded: boolean;
+  pdf_note: string;
+  saved_files: Array<{ name: string; size: number; kind: string }>;
+  ref_index: number;
+  files: UploadedFileItem[];
+  state: SessionState;
 }
 
 export interface ArtifactItem {
@@ -398,6 +445,7 @@ export const TOOL_LABELS: Record<string, string> = {
   file_parser: "解析课程文档",
   profile_dataset: "剖析数据与选图顾问",
   academic_search: "检索学术文献",
+  textbook_search: "在线查找电子教材",
   verify_references: "多源交叉核验引文",
   web_search: "检索技术标准",
   python_sandbox: "Python 计算与绘图",

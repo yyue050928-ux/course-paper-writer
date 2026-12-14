@@ -43,6 +43,7 @@ def test_schemas_are_valid_and_aligned(test_settings: Settings) -> None:
         "update_session_state",
         "file_parser",
         "academic_search",
+        "textbook_search",
         "verify_references",
         "profile_dataset",
         "web_search",
@@ -66,6 +67,7 @@ def test_schemas_are_valid_and_aligned(test_settings: Settings) -> None:
         "audit_gates",
     ):
         assert key in state_schema["properties"]
+    assert "onboarding_completed" in state_schema["properties"]["project_meta"]["properties"]
 
 
 def test_state_ledger_and_sqlite_persistence(test_settings: Settings) -> None:
@@ -496,4 +498,139 @@ def test_tui_banner_and_cards_render_cleanly(test_settings: Settings) -> None:
     assert "Course Paper Writer" in out
     assert "步骤审批" in out
     assert "覆盖确认" in out
+
+
+def test_textbook_search_formatting_and_import_offline(test_settings: Settings) -> None:
+    from course_paper_writer.tools.textbook_search import (
+        _is_safe_public_url,
+        _merge_duplicates,
+        _parse_douban_subject_html,
+        format_book_citation,
+        import_textbook_to_session,
+    )
+
+    sample_douban_html = """
+    <h1><span property="v:itemreviewed">计算机网络（第8版）</span></h1>
+    <div id="info">
+      <span class="pl">作者</span>: 谢希仁<br/>
+      <span class="pl">出版社:</span> 电子工业出版社<br/>
+      <span class="pl">出版年:</span> 2021-6<br/>
+      <span class="pl">ISBN:</span> 9787121411748<br/>
+    </div>
+    <div class="intro"><p>普通高等教育国家级规划教材。</p></div>
+    <div id="dir_35481920_full">第1章 概述 1<br/>1.1 计算机网络在信息时代中的作用 1<br/>收起</div>
+    """
+    parsed_cn = _parse_douban_subject_html(
+        "35481920", sample_douban_html, {"title": "计算机网络（第8版）", "author_name": "谢希仁", "year": "2021"}
+    )
+    assert parsed_cn["publisher"] == "电子工业出版社"
+    assert parsed_cn["isbn"] == "9787121411748"
+    assert "第1章 概述 1" in parsed_cn["toc"]
+
+    merged = _merge_duplicates(
+        [
+            parsed_cn,
+            {
+                "title": "计算机网络",
+                "authors": ["谢希仁"],
+                "publisher": "电子工业出版社",
+                "year": None,
+                "isbn": "",
+                "doi": "",
+                "pdf_url": "",
+                "reader_url": "https://weread.qq.com/web/reader/demo123",
+                "ebook_status": "online_reader",
+                "description": "",
+                "toc": "",
+                "subjects": [],
+                "source": "微信读书电子书",
+            },
+        ]
+    )
+    assert len(merged) == 1
+    assert merged[0]["isbn"] == "9787121411748"
+    assert merged[0]["ebook_status"] == "online_reader"
+    assert "weread.qq.com" in merged[0]["reader_url"]
+    assert "豆瓣读书 + 微信读书电子书" in merged[0]["source"]
+
+    cit = format_book_citation(
+        title="《计算机网络（第8版）》",
+        authors=["谢希仁"],
+        publisher="电子工业出版社",
+        year=2021,
+        isbn="9787121411748",
+        style="gbt7714",
+    )
+    assert "谢希仁. 计算机网络（第8版）[M]. 电子工业出版社, 2021." in cit
+    assert _is_safe_public_url("http://127.0.0.1:18765/secret.pdf") is False
+    assert _is_safe_public_url("file:///C:/Windows/win.ini") is False
+
+    upload_dir = test_settings.uploads_dir / "tb_sess"
+    imported = asyncio.run(
+        import_textbook_to_session(
+            book={
+                "title": "计算机网络（第8版）",
+                "authors": ["谢希仁"],
+                "publisher": "电子工业出版社",
+                "year": 2021,
+                "isbn": "9787121411748",
+                "reader_url": "https://books.google.com/books?id=demo",
+                "description": "本书系统介绍计算机网络体系结构、物理层、数据链路层、网络层、运输层与应用层核心协议。",
+                "toc": "第1章 概述 1\n1.1 计算机网络在信息时代中的作用 1",
+                "subjects": ["计算机网络", "TCP/IP"],
+                "source": "豆瓣读书 + 微信读书电子书",
+            },
+            session_upload_dir=upload_dir,
+        )
+    )
+    assert imported["ok"] is True
+    assert imported["has_toc"] is True
+    saved_names = [f["name"] for f in imported["saved_files"]]
+    assert any(name.startswith("教材档案_") and name.endswith(".md") for name in saved_names)
+    dossier_file = upload_dir / saved_names[0]
+    dossier_text = dossier_file.read_text(encoding="utf-8")
+    assert "电子工业出版社" in dossier_text
+    assert "9787121411748" in dossier_text
+    assert "教材完整章节目录" in dossier_text
+    assert "第1章 概述 1" in dossier_text
+
+
+def test_session_onboarding_completed_persistence(test_settings: Settings) -> None:
+    from fastapi.testclient import TestClient
+
+    from course_paper_writer.server.api import create_app
+
+    app = create_app(test_settings)
+    with TestClient(app) as client:
+        guest = client.post("/api/auth/guest").json()
+        headers = {"Authorization": f"Bearer {guest['token']}"}
+
+        created = client.post("/api/sessions", json={}, headers=headers).json()
+        sid = created["session_id"]
+        assert created["state"]["project_meta"]["onboarding_completed"] is False
+
+        client.patch(
+            f"/api/sessions/{sid}/discipline",
+            json={"discipline": "engineering", "confirmed": True},
+            headers=headers,
+        )
+        client.patch(
+            f"/api/sessions/{sid}/scenario",
+            json={"scenario": "course_design"},
+            headers=headers,
+        )
+        done_resp = client.patch(
+            f"/api/sessions/{sid}/onboarding",
+            json={"completed": True},
+            headers=headers,
+        )
+        assert done_resp.status_code == 200
+        assert done_resp.json()["state"]["project_meta"]["onboarding_completed"] is True
+
+        reloaded = client.get(f"/api/sessions/{sid}", headers=headers).json()
+        assert reloaded["state"]["project_meta"]["discipline"] == "engineering"
+        assert reloaded["state"]["scenario"] == "course_design"
+        assert reloaded["state"]["project_meta"]["onboarding_completed"] is True
+
+
 

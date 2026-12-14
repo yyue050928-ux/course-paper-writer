@@ -104,7 +104,7 @@ type ContentSegment =
 
 function splitVisualPickerSegments(content: string, isStreaming: boolean): ContentSegment[] {
   const segments: ContentSegment[] = [];
-  const blockRe = /(?:^|\r?\n)```visual-picker[ \t]*\r?\n([\s\S]*?)\r?\n```(?=\r?\n|$)/g;
+  const blockRe = /(?:^|\r?\n)```visual[-_]picker[ \t]*\r?\n([\s\S]*?)\r?\n```(?=\r?\n|$)/gi;
   let lastIndex = 0;
   let match: RegExpExecArray | null;
 
@@ -126,7 +126,7 @@ function splitVisualPickerSegments(content: string, isStreaming: boolean): Conte
   const tail = content.slice(lastIndex);
   if (tail) {
     if (isStreaming) {
-      const openRe = /(?:^|\r?\n)```visual-picker[ \t]*(?:\r?\n[\s\S]*)?$/;
+      const openRe = /(?:^|\r?\n)```visual[-_]picker[ \t]*(?:\r?\n[\s\S]*)?$/i;
       const openMatch = openRe.exec(tail);
       if (openMatch) {
         const prefix = tail.slice(0, openMatch.index);
@@ -214,6 +214,11 @@ export function MarkdownView({
     [content, isStreaming]
   );
 
+  const firstVisualPickerIdx = useMemo(
+    () => segments.findIndex((s) => s.kind === "visual_picker"),
+    [segments]
+  );
+
   const renderMarkdownBlock = (md: string, key: string) => {
     if (!md.trim()) return null;
     return (
@@ -258,6 +263,9 @@ export function MarkdownView({
             <VisualPickerCard
               key={`vp-${idx}`}
               spec={seg.spec}
+              sessionId={sessionId}
+              isStreaming={isStreaming}
+              autoPopup={idx === firstVisualPickerIdx}
               disabled={visualPickerDisabled || isStreaming}
               initiallyCollapsed={visualPickerCollapsed}
               onConfirm={onVisualPick}
@@ -272,7 +280,7 @@ export function MarkdownView({
             >
               <Loader2 className="h-4 w-4 animate-spin text-claude-500" />
               <Palette className="h-4 w-4 text-claude-500" />
-              <span>AI 正在为你生成绘图风格与颜色搭配选项卡及智能推荐…</span>
+              <span>AI 正在生成绘图方案与智能推荐，即将弹出绘图选项卡…</span>
             </div>
           );
         }

@@ -56,6 +56,11 @@
           "default": false,
           "description": "是否已在创作前与用户确认课程与学科大类。"
         },
+        "onboarding_completed": {
+          "type": "boolean",
+          "default": false,
+          "description": "当前会话是否已完成初始三步弹出引导（科目 -> 要做什么 -> 资料准备）并进入对话窗。"
+        },
         "major": { "type": "string", "description": "专业方向" },
         "title": { "type": "string", "description": "已确认的论文/实验/课设题目" },
         "target_word_count": { "type": "integer", "minimum": 100 },

@@ -54,6 +54,7 @@ _READ_ONLY_MCP_TOOLS: tuple[str, ...] = (
     "update_session_state",
     "file_parser",
     "academic_search",
+    "textbook_search",
     "verify_references",
     "profile_dataset",
     "web_search",
@@ -1346,7 +1347,7 @@ def build_cli_turn_prompt(
             cli_addendum = (
                 "# Local Official CLI Mode Instructions（桌面端官方豆包 CLI 协作约定）\n"
                 f"- 当前会话工作区为独立隔离目录；所有课程领域专属工具已通过工作区脚本 `{bridge_cmd}` 桥接（详细用法见本目录 `AGENTS.md`）："
-                "`load_skill`、`update_session_state`、`file_parser`、`academic_search`、`verify_references`、"
+                "`load_skill`、`update_session_state`、`file_parser`、`academic_search`、`textbook_search`、`verify_references`、"
                 "`profile_dataset`、`web_search`、`python_sandbox`、`document_exporter`、`export_defense_pptx`。\n"
                 f"- **优先通过 `{bridge_cmd} --call-tool <工具名> --args-file <json文件>`（或 `--args-json`）调用上述工具**"
                 "同步全局一致性账本（`update_session_state`）、加载专项写作规范（`load_skill`）、"
@@ -1360,7 +1361,7 @@ def build_cli_turn_prompt(
             cli_addendum = (
                 "# Local Official CLI Mode Instructions（桌面端官方 CLI 协作约定）\n"
                 f"- 当前会话工作区为独立隔离目录；所有课程领域专属工具已通过 `{MCP_SERVER_NAME}` MCP 服务器挂载："
-                "`load_skill`、`update_session_state`、`file_parser`、`academic_search`、`verify_references`、"
+                "`load_skill`、`update_session_state`、`file_parser`、`academic_search`、`textbook_search`、`verify_references`、"
                 "`profile_dataset`、`web_search`、`python_sandbox`、`document_exporter`、`export_defense_pptx`。\n"
                 "- **优先调用上述 MCP 工具**同步全局一致性账本（`update_session_state`）、加载专项写作规范（`load_skill`）、"
                 "检索并核验真实文献（`academic_search` / `verify_references`）、剖析数据与导出 Word/LaTeX/PPTX"
@@ -1662,6 +1663,7 @@ def prepare_doubao_workspace(
         "```\n"
         "3. `file_parser`：`{\"file_path\": \"文件名\", \"mode\": \"outline|full|page_range|table_extract\", \"start_page\": 1, \"end_page\": 5}`\n"
         "4. `academic_search`：`{\"query\": \"英文或中文检索词\", \"sources\": [\"openalex\", \"crossref\", \"semantic_scholar\", \"arxiv\"], \"year_from\": 2018, \"limit\": 8}`\n"
+        "4b. `textbook_search`：`{\"title\": \"教材书名\", \"publisher\": \"出版社\", \"author\": \"可选作者\", \"limit\": 6, \"save_top_match\": true}`（根据学生提供的教材书名+出版社在线查找电子书籍并自动导入教材档案）\n"
         "5. `verify_references`：`{\"references\": [{\"ref_index\": 1, \"raw_citation\": \"...\", \"title\": \"...\", \"doi\": \"...\"}], \"citation_style\": \"gbt7714\"}`\n"
         "6. `profile_dataset`：`{\"file_path\": \"data.csv\", \"group_by\": \"可选分组列\"}`（画数据图前必先调用）\n"
         "7. `web_search`：`{\"query\": \"标准/文档关键词\", \"category\": \"standard|tech_docs|datasheet|public_data|general\", \"max_results\": 5}`\n"

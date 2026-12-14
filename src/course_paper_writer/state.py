@@ -114,6 +114,7 @@ class ProjectMeta(BaseModel):
     course_name: str = ""
     discipline: DisciplineType = ""
     discipline_confirmed: bool = False
+    onboarding_completed: bool = False
     major: str = ""
     title: str = ""
     target_word_count: int | None = Field(default=None, ge=100)

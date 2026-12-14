@@ -1,4 +1,5 @@
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { createPortal } from "react-dom";
 import {
   Check,
   CheckCircle2,
@@ -437,9 +438,16 @@ const CHART_ALIAS_MAP: Record<string, string> = {
   layered_arch_svg: "layered_architecture",
   architecture: "layered_architecture",
   layered_arch: "layered_architecture",
+  architecture_pipeline: "layered_architecture",
+  system_architecture: "layered_architecture",
+  model_architecture: "layered_architecture",
+  arch_pipeline: "layered_architecture",
+  method_architecture: "layered_architecture",
   mermaid_flow: "pipeline_flow",
   flowchart: "pipeline_flow",
   pipeline: "pipeline_flow",
+  workflow: "pipeline_flow",
+  framework: "concept_framework",
   box_stripplot: "distribution",
   boxplot: "distribution",
   violin: "distribution",
@@ -561,9 +569,52 @@ export function parseVisualPickerSpec(raw: string): VisualPickerSpec | null {
 
 interface Props {
   spec: VisualPickerSpec;
+  sessionId?: string | null;
+  isStreaming?: boolean;
+  autoPopup?: boolean;
   disabled?: boolean;
   initiallyCollapsed?: boolean;
   onConfirm?: (promptText: string) => void;
+}
+
+interface StoredVisualPick {
+  chartId: string;
+  styleId: string;
+  paletteId: string;
+  customNote: string;
+  summary: string;
+}
+
+const VISUAL_PICKS_STORAGE_KEY = "cpw_visual_picks_v1";
+
+function loadStoredVisualPick(storageId: string): StoredVisualPick | null {
+  if (!storageId || typeof window === "undefined") return null;
+  try {
+    const raw = window.localStorage.getItem(VISUAL_PICKS_STORAGE_KEY);
+    if (!raw) return null;
+    const map = JSON.parse(raw) as Record<string, StoredVisualPick>;
+    return map?.[storageId] || null;
+  } catch {
+    return null;
+  }
+}
+
+function saveStoredVisualPick(storageId: string, value: StoredVisualPick): void {
+  if (!storageId || typeof window === "undefined") return;
+  try {
+    const raw = window.localStorage.getItem(VISUAL_PICKS_STORAGE_KEY);
+    const map = raw ? (JSON.parse(raw) as Record<string, StoredVisualPick>) : {};
+    map[storageId] = value;
+    const keys = Object.keys(map);
+    if (keys.length > 120) {
+      for (const k of keys.slice(0, keys.length - 120)) {
+        delete map[k];
+      }
+    }
+    window.localStorage.setItem(VISUAL_PICKS_STORAGE_KEY, JSON.stringify(map));
+  } catch {
+    // ignore storage errors
+  }
 }
 
 type TabKey = "chart_type" | "style" | "palette";
@@ -582,11 +633,20 @@ interface LightboxItem {
 
 export function VisualPickerCard({
   spec,
+  sessionId = null,
+  isStreaming = false,
+  autoPopup = true,
   disabled = false,
   initiallyCollapsed = false,
   onConfirm,
 }: Props) {
   const figureTitle = spec.figure_name || spec.figure_label || "";
+  const pickStorageId = useMemo(() => {
+    const scope = sessionId || "default";
+    const keyPart = (figureTitle || spec.title || "figure").trim();
+    return `${scope}::${keyPart}`;
+  }, [sessionId, figureTitle, spec.title]);
+  const initialStoredPick = useMemo(() => loadStoredVisualPick(pickStorageId), [pickStorageId]);
 
   // Merge AI-supplied chart_types with the full built-in 16-type visual atlas
   const { chartTypes, aiChartIds } = useMemo(() => {
@@ -730,22 +790,105 @@ export function VisualPickerCard({
   const [styleFilter, setStyleFilter] = useState<StyleFilter>("all");
   const [chartFilter, setChartFilter] = useState<ChartFilter>(aiChartIds.size > 0 ? "recommended" : "all");
   const [paletteFilter, setPaletteFilter] = useState<PaletteFilter>("all");
-  const [selectedChartId, setSelectedChartId] = useState<string>(recChartId);
-  const [selectedStyleId, setSelectedStyleId] = useState<string>(recStyleId);
-  const [selectedPaletteId, setSelectedPaletteId] = useState<string>(recPaletteId);
-  const [customNote, setCustomNote] = useState("");
-  const [submittedSummary, setSubmittedSummary] = useState<string>("");
+  const [selectedChartId, setSelectedChartId] = useState<string>(() =>
+    initialStoredPick?.chartId && chartTypes.some((c) => c.id === initialStoredPick.chartId)
+      ? initialStoredPick.chartId
+      : recChartId
+  );
+  const [selectedStyleId, setSelectedStyleId] = useState<string>(() =>
+    initialStoredPick?.styleId && styles.some((s) => s.id === initialStoredPick.styleId)
+      ? initialStoredPick.styleId
+      : recStyleId
+  );
+  const [selectedPaletteId, setSelectedPaletteId] = useState<string>(() =>
+    initialStoredPick?.paletteId && palettes.some((p) => p.id === initialStoredPick.paletteId)
+      ? initialStoredPick.paletteId
+      : recPaletteId
+  );
+  const [customNote, setCustomNote] = useState<string>(() => initialStoredPick?.customNote || "");
+  const [submittedSummary, setSubmittedSummary] = useState<string>(() => initialStoredPick?.summary || "");
   const [collapsedHistory, setCollapsedHistory] = useState<boolean>(initiallyCollapsed);
   const [lightbox, setLightbox] = useState<LightboxItem | null>(null);
 
+  const hasAutoPoppedRef = useRef<boolean>(false);
+  const [popupOpen, setPopupOpen] = useState<boolean>(() => {
+    const shouldPop =
+      autoPopup &&
+      !initiallyCollapsed &&
+      !initialStoredPick?.summary &&
+      !isStreaming &&
+      Boolean(onConfirm);
+    if (shouldPop) {
+      hasAutoPoppedRef.current = true;
+    }
+    return shouldPop;
+  });
+  const [portalTarget, setPortalTarget] = useState<{ el: HTMLElement; scoped: boolean } | null>(null);
+
+  useLayoutEffect(() => {
+    if (typeof document === "undefined") return;
+    const mainEl = document.getElementById("cpw-workspace-main");
+    if (mainEl) {
+      setPortalTarget({ el: mainEl, scoped: true });
+    } else {
+      setPortalTarget({ el: document.body, scoped: false });
+    }
+  }, []);
+
   useEffect(() => {
-    if (!lightbox) return;
+    if (initiallyCollapsed) {
+      setCollapsedHistory(true);
+      setPopupOpen(false);
+    }
+  }, [initiallyCollapsed]);
+
+  useEffect(() => {
+    if (
+      autoPopup &&
+      !initiallyCollapsed &&
+      !collapsedHistory &&
+      !submittedSummary &&
+      !isStreaming &&
+      Boolean(onConfirm) &&
+      !hasAutoPoppedRef.current
+    ) {
+      hasAutoPoppedRef.current = true;
+      setPopupOpen(true);
+    }
+  }, [autoPopup, initiallyCollapsed, collapsedHistory, submittedSummary, isStreaming, onConfirm]);
+
+  useEffect(() => {
+    const urls = new Set<string>();
+    for (const c of chartTypes) {
+      urls.add(c.preview || resolveChartPreview(c.id, c.label, c.description));
+    }
+    for (const s of styles) {
+      urls.add(s.preview || resolveStylePreview(s.id, s.label, s.description));
+    }
+    urls.forEach((url) => {
+      if (!url) return;
+      const img = new window.Image();
+      img.decoding = "async";
+      img.src = url;
+    });
+  }, [chartTypes, styles]);
+
+  useEffect(() => {
+    if (!lightbox && !popupOpen) return;
     const onKeyDown = (e: KeyboardEvent) => {
-      if (e.key === "Escape") setLightbox(null);
+      if (e.key !== "Escape") return;
+      if (lightbox) {
+        e.stopPropagation();
+        setLightbox(null);
+        return;
+      }
+      if (popupOpen) {
+        setPopupOpen(false);
+      }
     };
     window.addEventListener("keydown", onKeyDown);
     return () => window.removeEventListener("keydown", onKeyDown);
-  }, [lightbox]);
+  }, [lightbox, popupOpen]);
 
   const currentChart = chartTypes.find((c) => c.id === selectedChartId) || chartTypes[0];
   const currentStyle = styles.find((s) => s.id === selectedStyleId) || styles[0];
@@ -810,9 +953,20 @@ export function VisualPickerCard({
       setSelectedStyleId(recStyleId);
       setSelectedPaletteId(recPaletteId);
     }
-    const text = buildReplyText(cObj, sObj, pObj, useRecommended ? "" : customNote);
+    const effNote = useRecommended ? "" : customNote;
+    const text = buildReplyText(cObj, sObj, pObj, effNote);
     const shortLabel = [cObj?.label, sObj.label, pObj.label].filter(Boolean).join(" · ");
+    saveStoredVisualPick(pickStorageId, {
+      chartId: cObj?.id || "",
+      styleId: sObj.id,
+      paletteId: pObj.id,
+      customNote: effNote,
+      summary: shortLabel,
+    });
     setSubmittedSummary(shortLabel);
+    setCollapsedHistory(false);
+    setLightbox(null);
+    setPopupOpen(false);
     onConfirm(text);
   };
 
@@ -847,683 +1001,801 @@ export function VisualPickerCard({
   const journalPaletteCount = palettes.filter((p) => p.category === "journal").length;
   const diagramPaletteCount = palettes.filter((p) => p.category === "diagram").length;
 
-  if (submittedSummary || collapsedHistory) {
-    return (
-      <div className="my-3 flex flex-wrap items-center justify-between gap-2 rounded-2xl border border-claude-200/80 bg-claude-50/75 px-4 py-2.5 text-xs text-claude-800">
-        <div className="flex flex-wrap items-center gap-2">
-          <CheckCircle2 className="h-4 w-4 shrink-0 text-claude-500" />
-          <span className="font-semibold">
-            {submittedSummary
-              ? `已选定${figureTitle ? ` ${figureTitle}` : "绘图方案"}：`
-              : `${figureTitle ? `${figureTitle} ` : ""}风格与配色选项卡（已响应）`}
-          </span>
-          {submittedSummary && <span>{submittedSummary}</span>}
-          <span className="inline-flex items-center gap-1 pl-1">
-            {currentPalette.colors.slice(0, 5).map((hex) => (
-              <span
-                key={hex}
-                className="inline-block h-2.5 w-2.5 rounded-full ring-1 ring-black/10"
-                style={{ backgroundColor: hex }}
-              />
-            ))}
-          </span>
-        </div>
-        <button
-          type="button"
-          onClick={() => {
-            setSubmittedSummary("");
-            setCollapsedHistory(false);
-          }}
-          className="rounded-lg border border-claude-200 bg-white/90 px-2.5 py-1 text-[11px] font-medium text-claude-700 transition hover:bg-white"
-        >
-          {submittedSummary ? "重新调整" : "展开重选风格/配色"}
-        </button>
+  const isResolvedView = Boolean(submittedSummary || collapsedHistory);
+  const currentSummaryText = [currentChart?.label, currentStyle.label, currentPalette.label]
+    .filter(Boolean)
+    .join(" · ");
+
+  const inlineConversationCard = isResolvedView ? (
+    <div
+      data-testid="visual-picker-confirmed-chip"
+      className="not-prose my-3 flex flex-wrap items-center justify-between gap-2 rounded-2xl border border-claude-200/80 bg-claude-50/75 px-4 py-2.5 text-xs text-claude-800"
+    >
+      <div className="flex min-w-0 flex-wrap items-center gap-2">
+        <CheckCircle2 className="h-4 w-4 shrink-0 text-claude-500" />
+        <span className="font-semibold">
+          {submittedSummary
+            ? `已选定${figureTitle ? ` ${figureTitle}` : "绘图方案"}：`
+            : `${figureTitle ? `${figureTitle} ` : ""}绘图风格与配色方案（已确认）`}
+        </span>
+        {submittedSummary && <span className="leading-snug">{submittedSummary}</span>}
+        <span className="inline-flex items-center gap-1 pl-1">
+          {currentPalette.colors.slice(0, 5).map((hex) => (
+            <span
+              key={hex}
+              className="inline-block h-2.5 w-2.5 rounded-full ring-1 ring-black/10"
+              style={{ backgroundColor: hex }}
+            />
+          ))}
+        </span>
       </div>
-    );
-  }
+      <button
+        type="button"
+        data-testid="visual-picker-reopen-popup"
+        onClick={() => setPopupOpen(true)}
+        className="shrink-0 rounded-lg border border-claude-200 bg-white/90 px-2.5 py-1 text-[11px] font-medium text-claude-700 transition hover:bg-white"
+      >
+        {submittedSummary ? "重新调整" : "弹出重选风格/配色"}
+      </button>
+    </div>
+  ) : (
+    <div
+      data-testid="visual-picker-pending-bar"
+      className="not-prose my-3 flex flex-wrap items-center justify-between gap-3 rounded-2xl border border-claude-200/90 bg-gradient-to-r from-claude-50/85 via-white to-amber-50/50 px-4 py-3 shadow-xs"
+    >
+      <div className="flex min-w-0 flex-1 items-center gap-2.5">
+        <span className="brand-gradient-bg inline-flex h-8 w-8 shrink-0 items-center justify-center rounded-xl text-white shadow-xs">
+          <Palette className="h-4 w-4" />
+        </span>
+        <div className="min-w-0 flex-1">
+          <div className="flex flex-wrap items-center gap-1.5">
+            <span className="text-xs font-semibold text-stone-900">
+              {figureTitle || spec.title || "面临绘图：请选择图型、视觉风格与颜色搭配"}
+            </span>
+            <span className="rounded-full bg-claude-100/90 px-2 py-0.5 text-[10.5px] font-medium text-claude-700">
+              {popupOpen ? "已在弹出选项卡中打开" : "待选择绘图方案"}
+            </span>
+          </div>
+          <div className="mt-0.5 flex flex-wrap items-center gap-1.5 text-[11px] leading-snug text-stone-500">
+            <span>当前预选：{currentSummaryText}</span>
+            <span className="inline-flex items-center gap-0.5">
+              {currentPalette.colors.slice(0, 4).map((hex) => (
+                <span
+                  key={hex}
+                  className="inline-block h-2 w-2 rounded-full ring-1 ring-black/10"
+                  style={{ backgroundColor: hex }}
+                />
+              ))}
+            </span>
+          </div>
+        </div>
+      </div>
+
+      <button
+        type="button"
+        data-testid="visual-picker-open-popup"
+        onClick={() => setPopupOpen(true)}
+        className="brand-gradient-bg inline-flex shrink-0 items-center gap-1.5 rounded-xl px-3.5 py-2 text-xs font-semibold text-white shadow-xs transition hover:opacity-95"
+      >
+        <Palette className="h-3.5 w-3.5" />
+        <span>{popupOpen ? "查看绘图选项卡" : "弹出绘图选项卡"}</span>
+      </button>
+    </div>
+  );
+
+  const popupModal =
+    popupOpen && portalTarget
+      ? createPortal(
+          <>
+            <div
+              role="dialog"
+              aria-modal="true"
+              aria-label={spec.title || "绘图风格与颜色搭配弹出选项卡"}
+              data-testid="visual-picker-popup-modal"
+              onClick={() => setPopupOpen(false)}
+              className={`cpw-popup-backdrop ${
+                portalTarget.scoped ? "absolute inset-0 z-30" : "fixed inset-0 z-40"
+              } flex items-center justify-center overflow-hidden bg-stone-900/28 p-3 backdrop-blur-[4px] sm:p-5`}
+            >
+              <div
+                onClick={(e) => e.stopPropagation()}
+                className="cpw-popup-card glass-card not-prose relative my-auto flex max-h-full w-full max-w-[880px] flex-col overflow-hidden rounded-3xl border border-claude-200/90 bg-white/96 shadow-2xl"
+              >
+                {/* Fixed Modal Header */}
+                <div className="flex shrink-0 flex-wrap items-start justify-between gap-2 border-b border-stone-200/80 bg-gradient-to-r from-claude-50/80 via-white/95 to-amber-50/50 px-5 py-3.5">
+                  <div className="flex min-w-0 flex-1 items-start gap-2.5">
+                    <span className="brand-gradient-bg mt-0.5 inline-flex h-7 w-7 shrink-0 items-center justify-center rounded-xl text-white shadow-xs">
+                      <Palette className="h-4 w-4" />
+                    </span>
+                    <div className="min-w-0 flex-1">
+                      <div className="flex flex-wrap items-center gap-x-2 gap-y-1">
+                        <span className="text-sm font-semibold leading-snug text-stone-900">
+                          {spec.title || "绘图风格与颜色搭配选择"}
+                        </span>
+                        {figureTitle && (
+                          <span className="rounded-full bg-stone-100 px-2.5 py-0.5 text-[11px] font-medium text-stone-600 ring-1 ring-stone-200/80">
+                            {figureTitle}
+                          </span>
+                        )}
+                        <span className="rounded-full bg-claude-100/90 px-2.5 py-0.5 text-[10.5px] font-medium text-claude-700">
+                          选完确定即回到对话绘图
+                        </span>
+                      </div>
+                      {spec.summary && (
+                        <p className="mt-0.5 line-clamp-2 text-[11.5px] leading-snug text-stone-500">
+                          {spec.summary}
+                        </p>
+                      )}
+                    </div>
+                  </div>
+
+                  <button
+                    type="button"
+                    data-testid="visual-picker-close-popup"
+                    onClick={() => setPopupOpen(false)}
+                    className="inline-flex shrink-0 items-center gap-1 rounded-xl border border-stone-200/90 bg-white/90 px-2.5 py-1.5 text-[11.5px] font-medium text-stone-600 transition hover:bg-stone-100 hover:text-stone-900"
+                    title="暂时收起弹窗查看背后对话上下文"
+                  >
+                    <X className="h-3.5 w-3.5" />
+                    <span>暂回对话</span>
+                  </button>
+                </div>
+
+                {/* Fixed AI Smart Recommendation Banner */}
+                <div className="shrink-0 border-b border-claude-200/60 bg-gradient-to-r from-claude-50/90 via-amber-50/45 to-white px-5 py-2.5">
+                  <div className="flex flex-wrap items-center justify-between gap-3">
+                    <div className="flex min-w-0 flex-1 items-start gap-3">
+                      {recStyleObj?.preview && (
+                        <button
+                          type="button"
+                          onClick={() =>
+                            setLightbox({
+                              title: `AI 推荐风格 · ${recStyleObj.label}`,
+                              subtitle: recStyleObj.description,
+                              image: recStyleObj.preview!,
+                              badge: recStyleObj.tag,
+                              onSelect: () => setSelectedStyleId(recStyleObj.id),
+                              selectLabel: "选用此视觉风格",
+                            })
+                          }
+                          className="group relative hidden h-13 w-22 shrink-0 overflow-hidden rounded-lg border border-stone-200/90 bg-white shadow-xs sm:block"
+                          title="点击放大查看 AI 推荐风格例图"
+                        >
+                          <img
+                            src={recStyleObj.preview}
+                            alt={recStyleObj.label}
+                            className="h-full w-full object-contain p-0.5 transition duration-200 group-hover:scale-105"
+                          />
+                          <span className="absolute right-1 bottom-1 inline-flex h-4 w-4 items-center justify-center rounded bg-stone-900/65 text-white opacity-0 transition group-hover:opacity-100">
+                            <Expand className="h-2.5 w-2.5" />
+                          </span>
+                        </button>
+                      )}
+                      <div className="min-w-0 flex-1 space-y-1">
+                        <div className="flex flex-wrap items-center gap-1.5">
+                          <span className="inline-flex items-center gap-1 rounded-full bg-claude-600 px-2 py-0.5 text-[10.5px] font-semibold text-white">
+                            <Sparkles className="h-3 w-3" />
+                            AI 智能推荐
+                          </span>
+                          <span className="text-xs font-semibold text-stone-800">
+                            {[recChartObj?.label, recStyleObj?.label, recPaletteObj?.label]
+                              .filter(Boolean)
+                              .join(" + ")}
+                          </span>
+                          {recPaletteObj && (
+                            <span className="inline-flex items-center gap-1 rounded-full border border-stone-200/80 bg-white px-2 py-0.5">
+                              {recPaletteObj.colors.slice(0, 5).map((hex) => (
+                                <span
+                                  key={hex}
+                                  className="inline-block h-2.5 w-2.5 rounded-full ring-1 ring-black/10"
+                                  style={{ backgroundColor: hex }}
+                                />
+                              ))}
+                            </span>
+                          )}
+                        </div>
+                        <p className="line-clamp-2 text-[11.5px] leading-relaxed text-stone-600">
+                          {spec.ai_recommendation?.reason ||
+                            "结合当前学科属性、图表承载信息量与 Word/打印双场景可读性，优先推荐该组合以兼顾学术专业度与视觉层次。"}
+                        </p>
+                      </div>
+                    </div>
+
+                    {onConfirm && (
+                      <button
+                        type="button"
+                        data-testid="visual-picker-apply-recommended"
+                        disabled={disabled}
+                        onClick={() => handleApplyAndSend(true)}
+                        className="brand-gradient-bg inline-flex shrink-0 items-center gap-1.5 rounded-xl px-3.5 py-2 text-xs font-semibold text-white shadow-xs transition hover:opacity-95 disabled:opacity-45"
+                      >
+                        <Sparkles className="h-3.5 w-3.5" />
+                        <span>一键采用推荐</span>
+                      </button>
+                    )}
+                  </div>
+                </div>
+
+                {/* Fixed Interactive Tabs */}
+                <div className="shrink-0 border-b border-stone-200/70 bg-white/90 px-5 py-2.5">
+                  <div
+                    role="tablist"
+                    aria-label="绘图配置选项卡"
+                    className="grid w-full grid-cols-3 gap-1.5 rounded-xl bg-stone-100/90 p-1"
+                  >
+                    {tabs.map((tab) => {
+                      const Icon = tab.icon;
+                      const active = activeTab === tab.key;
+                      return (
+                        <button
+                          key={tab.key}
+                          type="button"
+                          role="tab"
+                          aria-selected={active}
+                          onClick={() => setActiveTab(tab.key)}
+                          className={`flex min-w-0 flex-col items-center justify-center gap-1 rounded-lg px-2 py-1.5 text-xs font-medium transition ${
+                            active
+                              ? "bg-white text-stone-900 shadow-xs ring-1 ring-stone-200/80"
+                              : "text-stone-600 hover:bg-white/50 hover:text-stone-900"
+                          }`}
+                        >
+                          <span className="flex items-center justify-center gap-1.5 whitespace-nowrap">
+                            <Icon
+                              className={`h-3.5 w-3.5 shrink-0 ${active ? "text-claude-600" : "text-stone-400"}`}
+                            />
+                            <span>{tab.label}</span>
+                            <span className="rounded-full bg-stone-100 px-1.5 py-0.5 text-[10px] font-semibold leading-none text-stone-500">
+                              {tab.count}
+                            </span>
+                          </span>
+                          {tab.key === "palette" ? (
+                            <span className="flex max-w-full items-center justify-center gap-1 px-1">
+                              <span className="inline-flex shrink-0 items-center gap-0.5">
+                                {currentPalette.colors.slice(0, 4).map((hex) => (
+                                  <span
+                                    key={hex}
+                                    className="inline-block h-2 w-2 rounded-full ring-1 ring-black/10"
+                                    style={{ backgroundColor: hex }}
+                                  />
+                                ))}
+                              </span>
+                              <span className="truncate text-[10.5px] font-normal text-stone-500">
+                                {tab.valueHint}
+                              </span>
+                            </span>
+                          ) : (
+                            <span className="max-w-full truncate px-1 text-[10.5px] font-normal text-stone-500">
+                              {tab.valueHint}
+                            </span>
+                          )}
+                        </button>
+                      );
+                    })}
+                  </div>
+                </div>
+
+                {/* Scrollable Options Body */}
+                <div className="min-h-0 flex-1 overflow-y-auto px-5 py-3.5">
+                  {/* Tab Panel: Chart Type (with real preview thumbnails + category filter) */}
+                  {activeTab === "chart_type" && (
+                    <div>
+                      <div className="mb-2.5 flex flex-wrap items-center justify-between gap-2">
+                        <div className="flex flex-wrap items-center gap-1.5">
+                          {aiChartIds.size > 0 && (
+                            <button
+                              type="button"
+                              onClick={() => setChartFilter("recommended")}
+                              className={`rounded-full px-2.5 py-1 text-[11px] font-medium transition ${
+                                chartFilter === "recommended"
+                                  ? "bg-claude-600 text-white shadow-xs"
+                                  : "bg-stone-100 text-stone-600 hover:bg-stone-200/70"
+                              }`}
+                            >
+                              本图推荐 ({aiChartIds.size})
+                            </button>
+                          )}
+                          <button
+                            type="button"
+                            onClick={() => setChartFilter("all")}
+                            className={`rounded-full px-2.5 py-1 text-[11px] font-medium transition ${
+                              chartFilter === "all"
+                                ? "bg-stone-900 text-white shadow-xs"
+                                : "bg-stone-100 text-stone-600 hover:bg-stone-200/70"
+                            }`}
+                          >
+                            全部图型 ({chartTypes.length})
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => setChartFilter("data")}
+                            className={`rounded-full px-2.5 py-1 text-[11px] font-medium transition ${
+                              chartFilter === "data"
+                                ? "bg-stone-900 text-white shadow-xs"
+                                : "bg-stone-100 text-stone-600 hover:bg-stone-200/70"
+                            }`}
+                          >
+                            科研数据图 ({dataChartCount})
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => setChartFilter("diagram")}
+                            className={`rounded-full px-2.5 py-1 text-[11px] font-medium transition ${
+                              chartFilter === "diagram"
+                                ? "bg-stone-900 text-white shadow-xs"
+                                : "bg-stone-100 text-stone-600 hover:bg-stone-200/70"
+                            }`}
+                          >
+                            架构与示意图 ({diagramChartCount})
+                          </button>
+                        </div>
+                        <span className="text-[11px] text-stone-400">点击缩略图右上角可放大查看例图</span>
+                      </div>
+
+                      <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-2 lg:grid-cols-3">
+                        {visibleCharts.map((ct) => {
+                          const selected = ct.id === selectedChartId;
+                          const isRec = ct.id === recChartId;
+                          const previewUrl = ct.preview || resolveChartPreview(ct.id, ct.label, ct.description);
+                          return (
+                            <div
+                              key={ct.id}
+                              role="button"
+                              tabIndex={0}
+                              onClick={() => setSelectedChartId(ct.id)}
+                              onKeyDown={(e) => {
+                                if (e.key === "Enter" || e.key === " ") {
+                                  e.preventDefault();
+                                  setSelectedChartId(ct.id);
+                                }
+                              }}
+                              className={`group flex cursor-pointer flex-col overflow-hidden rounded-xl border text-left transition ${
+                                selected
+                                  ? "border-claude-500 bg-claude-50/65 ring-1 ring-claude-400/50"
+                                  : "border-stone-200/90 bg-white hover:border-claude-300 hover:bg-stone-50/50"
+                              }`}
+                            >
+                              {/* Thumbnail Preview */}
+                              <div className="relative aspect-[16/10] w-full overflow-hidden border-b border-stone-100 bg-white">
+                                <img
+                                  src={previewUrl}
+                                  alt={ct.label}
+                                  decoding="async"
+                                  className="h-full w-full object-contain p-1.5 transition duration-200 group-hover:scale-[1.03]"
+                                />
+                                <div className="absolute top-1.5 left-1.5 flex items-center gap-1">
+                                  <span className="rounded bg-white/90 px-1.5 py-0.5 text-[9.5px] font-medium text-stone-600 ring-1 ring-stone-200/80 backdrop-blur-xs">
+                                    {ct.category === "diagram" ? "示意图" : "数据图"}
+                                  </span>
+                                  {isRec && (
+                                    <span className="rounded bg-claude-600 px-1.5 py-0.5 text-[9.5px] font-semibold text-white shadow-xs">
+                                      AI 推荐
+                                    </span>
+                                  )}
+                                </div>
+                                <button
+                                  type="button"
+                                  onClick={(e) => {
+                                    e.stopPropagation();
+                                    setLightbox({
+                                      title: ct.label,
+                                      subtitle: ct.description,
+                                      image: previewUrl,
+                                      badge: ct.tag || (ct.category === "diagram" ? "架构/示意图" : "科研数据图"),
+                                      onSelect: () => setSelectedChartId(ct.id),
+                                      selectLabel: "选用此图型",
+                                    });
+                                  }}
+                                  className="absolute top-1.5 right-1.5 inline-flex h-6 w-6 items-center justify-center rounded-lg bg-stone-900/65 text-white opacity-80 backdrop-blur-xs transition hover:bg-stone-900 group-hover:opacity-100"
+                                  title="放大查看例图"
+                                >
+                                  <Expand className="h-3 w-3" />
+                                </button>
+                              </div>
+
+                              <div className="flex flex-1 flex-col gap-1 p-2.5">
+                                <div className="flex w-full items-center justify-between gap-1.5">
+                                  <span className="truncate text-xs font-semibold text-stone-900">{ct.label}</span>
+                                  <span
+                                    className={`inline-flex h-4 w-4 shrink-0 items-center justify-center rounded-full border ${
+                                      selected
+                                        ? "border-claude-600 bg-claude-600 text-white"
+                                        : "border-stone-300 bg-white"
+                                    }`}
+                                  >
+                                    {selected && <Check className="h-2.5 w-2.5" />}
+                                  </span>
+                                </div>
+                                <p className="line-clamp-2 text-[11px] leading-snug text-stone-500">
+                                  {ct.description}
+                                </p>
+                              </div>
+                            </div>
+                          );
+                        })}
+                      </div>
+                    </div>
+                  )}
+
+                  {/* Tab Panel: Visual Style (ALL 12 styles with real preview images + category filter) */}
+                  {activeTab === "style" && (
+                    <div>
+                      <div className="mb-2.5 flex flex-wrap items-center justify-between gap-2">
+                        <div className="flex flex-wrap items-center gap-1.5">
+                          <button
+                            type="button"
+                            onClick={() => setStyleFilter("all")}
+                            className={`rounded-full px-2.5 py-1 text-[11px] font-medium transition ${
+                              styleFilter === "all"
+                                ? "bg-stone-900 text-white shadow-xs"
+                                : "bg-stone-100 text-stone-600 hover:bg-stone-200/70"
+                            }`}
+                          >
+                            全部风格 ({styles.length})
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => setStyleFilter("diagram")}
+                            className={`rounded-full px-2.5 py-1 text-[11px] font-medium transition ${
+                              styleFilter === "diagram"
+                                ? "bg-stone-900 text-white shadow-xs"
+                                : "bg-stone-100 text-stone-600 hover:bg-stone-200/70"
+                            }`}
+                          >
+                            示意图视觉风 ({diagramStyleCount})
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => setStyleFilter("journal")}
+                            className={`rounded-full px-2.5 py-1 text-[11px] font-medium transition ${
+                              styleFilter === "journal"
+                                ? "bg-stone-900 text-white shadow-xs"
+                                : "bg-stone-100 text-stone-600 hover:bg-stone-200/70"
+                            }`}
+                          >
+                            期刊数据排版风 ({journalStyleCount})
+                          </button>
+                        </div>
+                        <span className="text-[11px] text-stone-400">支持点击例图放大查看细节</span>
+                      </div>
+
+                      <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-2 lg:grid-cols-3">
+                        {visibleStyles.map((st) => {
+                          const selected = st.id === selectedStyleId;
+                          const isRec = st.id === recStyleId;
+                          const previewUrl = st.preview || resolveStylePreview(st.id, st.label, st.description);
+                          return (
+                            <div
+                              key={st.id}
+                              role="button"
+                              tabIndex={0}
+                              onClick={() => setSelectedStyleId(st.id)}
+                              onKeyDown={(e) => {
+                                if (e.key === "Enter" || e.key === " ") {
+                                  e.preventDefault();
+                                  setSelectedStyleId(st.id);
+                                }
+                              }}
+                              className={`group flex cursor-pointer flex-col overflow-hidden rounded-xl border text-left transition ${
+                                selected
+                                  ? "border-claude-500 bg-claude-50/65 ring-1 ring-claude-400/50"
+                                  : "border-stone-200/90 bg-white hover:border-claude-300 hover:bg-stone-50/50"
+                              }`}
+                            >
+                              {/* Style Example Image */}
+                              <div className="relative aspect-[16/10] w-full overflow-hidden border-b border-stone-100 bg-white">
+                                <img
+                                  src={previewUrl}
+                                  alt={st.label}
+                                  decoding="async"
+                                  className="h-full w-full object-contain p-1.5 transition duration-200 group-hover:scale-[1.03]"
+                                />
+                                <div className="absolute top-1.5 left-1.5 flex items-center gap-1">
+                                  <span className="rounded bg-white/90 px-1.5 py-0.5 text-[9.5px] font-medium text-stone-600 ring-1 ring-stone-200/80 backdrop-blur-xs">
+                                    {st.category === "diagram" ? "示意图风" : "期刊风"}
+                                  </span>
+                                  {isRec && (
+                                    <span className="rounded bg-claude-600 px-1.5 py-0.5 text-[9.5px] font-semibold text-white shadow-xs">
+                                      AI 推荐
+                                    </span>
+                                  )}
+                                </div>
+                                <button
+                                  type="button"
+                                  onClick={(e) => {
+                                    e.stopPropagation();
+                                    setLightbox({
+                                      title: st.label,
+                                      subtitle: st.description,
+                                      image: previewUrl,
+                                      badge: st.tag,
+                                      onSelect: () => setSelectedStyleId(st.id),
+                                      selectLabel: "选用此视觉风格",
+                                    });
+                                  }}
+                                  className="absolute top-1.5 right-1.5 inline-flex h-6 w-6 items-center justify-center rounded-lg bg-stone-900/65 text-white opacity-80 backdrop-blur-xs transition hover:bg-stone-900 group-hover:opacity-100"
+                                  title="放大查看风格例图"
+                                >
+                                  <Expand className="h-3 w-3" />
+                                </button>
+                              </div>
+
+                              <div className="flex flex-1 flex-col gap-1 p-2.5">
+                                <div className="flex w-full items-center justify-between gap-1.5">
+                                  <div className="flex min-w-0 flex-wrap items-center gap-1">
+                                    <span className="truncate text-xs font-semibold text-stone-900">{st.label}</span>
+                                  </div>
+                                  <span
+                                    className={`inline-flex h-4 w-4 shrink-0 items-center justify-center rounded-full border ${
+                                      selected
+                                        ? "border-claude-600 bg-claude-600 text-white"
+                                        : "border-stone-300 bg-white"
+                                    }`}
+                                  >
+                                    {selected && <Check className="h-2.5 w-2.5" />}
+                                  </span>
+                                </div>
+                                {st.tag && (
+                                  <span className="w-fit rounded bg-stone-100 px-1.5 py-0.5 font-mono text-[9.5px] text-stone-500">
+                                    {st.tag}
+                                  </span>
+                                )}
+                                <p className="line-clamp-2 text-[11px] leading-snug text-stone-500">
+                                  {st.description}
+                                </p>
+                              </div>
+                            </div>
+                          );
+                        })}
+                      </div>
+                    </div>
+                  )}
+
+                  {/* Tab Panel: Color Palette (ALL 14 palettes with filter) */}
+                  {activeTab === "palette" && (
+                    <div>
+                      <div className="mb-2.5 flex flex-wrap items-center gap-1.5">
+                        <button
+                          type="button"
+                          onClick={() => setPaletteFilter("all")}
+                          className={`rounded-full px-2.5 py-1 text-[11px] font-medium transition ${
+                            paletteFilter === "all"
+                              ? "bg-stone-900 text-white shadow-xs"
+                              : "bg-stone-100 text-stone-600 hover:bg-stone-200/70"
+                          }`}
+                        >
+                          全部配色 ({palettes.length})
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => setPaletteFilter("journal")}
+                          className={`rounded-full px-2.5 py-1 text-[11px] font-medium transition ${
+                            paletteFilter === "journal"
+                              ? "bg-stone-900 text-white shadow-xs"
+                              : "bg-stone-100 text-stone-600 hover:bg-stone-200/70"
+                          }`}
+                        >
+                          顶刊/数据色板 ({journalPaletteCount})
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => setPaletteFilter("diagram")}
+                          className={`rounded-full px-2.5 py-1 text-[11px] font-medium transition ${
+                            paletteFilter === "diagram"
+                              ? "bg-stone-900 text-white shadow-xs"
+                              : "bg-stone-100 text-stone-600 hover:bg-stone-200/70"
+                          }`}
+                        >
+                          柔彩/语义示意图色板 ({diagramPaletteCount})
+                        </button>
+                      </div>
+
+                      <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
+                        {visiblePalettes.map((pal) => {
+                          const selected = pal.id === selectedPaletteId;
+                          const isRec = pal.id === recPaletteId;
+                          return (
+                            <button
+                              key={pal.id}
+                              type="button"
+                              onClick={() => setSelectedPaletteId(pal.id)}
+                              className={`flex flex-col items-start gap-2 rounded-xl border p-3 text-left transition ${
+                                selected
+                                  ? "border-claude-500 bg-claude-50/70 ring-1 ring-claude-400/50"
+                                  : "border-stone-200/90 bg-white hover:border-claude-300 hover:bg-stone-50/70"
+                              }`}
+                            >
+                              <div className="flex w-full items-center justify-between gap-2">
+                                <div className="flex flex-wrap items-center gap-1.5">
+                                  <span className="text-xs font-semibold text-stone-900">{pal.label}</span>
+                                  {pal.badge && (
+                                    <span className="rounded bg-stone-100 px-1.5 py-0.5 text-[10px] text-stone-500">
+                                      {pal.badge}
+                                    </span>
+                                  )}
+                                  {isRec && (
+                                    <span className="rounded-full bg-claude-100 px-1.5 py-0.5 text-[10px] font-semibold text-claude-700">
+                                      AI 推荐
+                                    </span>
+                                  )}
+                                </div>
+                                <span
+                                  className={`inline-flex h-4 w-4 shrink-0 items-center justify-center rounded-full border ${
+                                    selected
+                                      ? "border-claude-600 bg-claude-600 text-white"
+                                      : "border-stone-300 bg-white"
+                                  }`}
+                                >
+                                  {selected && <Check className="h-2.5 w-2.5" />}
+                                </span>
+                              </div>
+
+                              {/* Swatch bar */}
+                              <div className="flex h-5 w-full overflow-hidden rounded-lg ring-1 ring-black/10">
+                                {pal.colors.slice(0, 6).map((hex) => (
+                                  <div
+                                    key={hex}
+                                    className="h-full flex-1"
+                                    style={{ backgroundColor: hex }}
+                                    title={hex}
+                                  />
+                                ))}
+                              </div>
+
+                              <p className="text-[11px] leading-snug text-stone-500">{pal.description}</p>
+                            </button>
+                          );
+                        })}
+                      </div>
+                    </div>
+                  )}
+                </div>
+
+                {/* Fixed Modal Footer: Optional Custom Note + Live Summary + Confirm Back to Chat */}
+                <div className="shrink-0 space-y-2.5 border-t border-stone-200/80 bg-white/95 px-5 py-3">
+                  {spec.allow_custom_input !== false && (
+                    <input
+                      type="text"
+                      value={customNote}
+                      onChange={(e) => setCustomNote(e.target.value)}
+                      onKeyDown={(e) => {
+                        if (e.key === "Enter" && !disabled && onConfirm) {
+                          e.preventDefault();
+                          handleApplyAndSend(false);
+                        }
+                      }}
+                      placeholder="可选：补充细节要求（如指定主色号 #2B5B84、双栏尺寸、改为纵向排版等）…"
+                      className="w-full rounded-xl border border-stone-200/90 bg-stone-50/60 px-3 py-1.5 text-xs text-stone-800 outline-none transition placeholder:text-stone-400 focus:border-claude-500 focus:bg-white"
+                    />
+                  )}
+
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <div className="flex min-w-0 flex-wrap items-center gap-1.5 text-[11.5px] text-stone-600">
+                      <span className="font-medium text-stone-500">当前搭配：</span>
+                      {currentChart && (
+                        <span className="rounded-md bg-stone-100 px-2 py-0.5 font-medium text-stone-800">
+                          {currentChart.label}
+                        </span>
+                      )}
+                      <span className="rounded-md bg-stone-100 px-2 py-0.5 font-medium text-stone-800">
+                        {currentStyle.label}
+                      </span>
+                      <span className="inline-flex items-center gap-1.5 rounded-md bg-stone-100 px-2 py-0.5 font-medium text-stone-800">
+                        <span>{currentPalette.label}</span>
+                        <span className="inline-flex items-center gap-0.5">
+                          {currentPalette.colors.slice(0, 4).map((hex) => (
+                            <span
+                              key={hex}
+                              className="inline-block h-2.5 w-2.5 rounded-full ring-1 ring-black/10"
+                              style={{ backgroundColor: hex }}
+                            />
+                          ))}
+                        </span>
+                      </span>
+                      {isUsingRecommendation && (
+                        <span className="text-[11px] font-medium text-claude-600">· 与 AI 推荐一致</span>
+                      )}
+                    </div>
+
+                    <div className="flex shrink-0 items-center gap-2">
+                      <button
+                        type="button"
+                        onClick={() => setPopupOpen(false)}
+                        className="rounded-xl border border-stone-200/90 bg-white px-3 py-2 text-xs font-medium text-stone-600 transition hover:bg-stone-50 hover:text-stone-900"
+                      >
+                        暂回对话
+                      </button>
+
+                      {onConfirm && (
+                        <button
+                          type="button"
+                          data-testid="visual-picker-confirm-submit"
+                          disabled={disabled}
+                          onClick={() => handleApplyAndSend(false)}
+                          className="inline-flex shrink-0 items-center gap-1.5 rounded-xl bg-stone-900 px-4 py-2 text-xs font-semibold text-white shadow-xs transition hover:bg-stone-800 disabled:opacity-45"
+                        >
+                          <Send className="h-3.5 w-3.5" />
+                          <span>确定方案并回到对话</span>
+                        </button>
+                      )}
+                    </div>
+                  </div>
+                </div>
+              </div>
+            </div>
+
+            {/* High-Resolution Preview Lightbox */}
+            {lightbox && (
+              <div
+                role="dialog"
+                aria-modal="true"
+                onClick={() => setLightbox(null)}
+                className="fixed inset-0 z-50 flex items-center justify-center bg-stone-950/70 p-4 backdrop-blur-xs"
+              >
+                <div
+                  onClick={(e) => e.stopPropagation()}
+                  className="flex max-h-[90vh] w-full max-w-3xl flex-col overflow-hidden rounded-2xl border border-stone-200 bg-white shadow-2xl"
+                >
+                  <div className="flex items-start justify-between gap-3 border-b border-stone-200 px-4 py-3">
+                    <div className="min-w-0">
+                      <div className="flex flex-wrap items-center gap-2">
+                        <h4 className="text-sm font-semibold text-stone-900">{lightbox.title}</h4>
+                        {lightbox.badge && (
+                          <span className="rounded bg-stone-100 px-1.5 py-0.5 font-mono text-[10.5px] text-stone-600">
+                            {lightbox.badge}
+                          </span>
+                        )}
+                      </div>
+                      <p className="mt-0.5 text-xs text-stone-500">{lightbox.subtitle}</p>
+                    </div>
+                    <button
+                      type="button"
+                      onClick={() => setLightbox(null)}
+                      className="inline-flex h-7 w-7 shrink-0 items-center justify-center rounded-lg text-stone-500 transition hover:bg-stone-100 hover:text-stone-900"
+                      aria-label="关闭例图预览"
+                    >
+                      <X className="h-4 w-4" />
+                    </button>
+                  </div>
+                  <div className="flex flex-1 items-center justify-center overflow-auto bg-stone-50 p-4">
+                    <img
+                      src={lightbox.image}
+                      alt={lightbox.title}
+                      className="max-h-[68vh] w-auto rounded-lg border border-stone-200/80 bg-white object-contain shadow-xs"
+                    />
+                  </div>
+                  <div className="flex items-center justify-end gap-2 border-t border-stone-200 bg-white px-4 py-2.5">
+                    <button
+                      type="button"
+                      onClick={() => setLightbox(null)}
+                      className="rounded-xl border border-stone-200 px-3 py-1.5 text-xs font-medium text-stone-600 transition hover:bg-stone-50"
+                    >
+                      关闭
+                    </button>
+                    {lightbox.onSelect && (
+                      <button
+                        type="button"
+                        onClick={() => {
+                          lightbox.onSelect?.();
+                          setLightbox(null);
+                        }}
+                        className="brand-gradient-bg rounded-xl px-3.5 py-1.5 text-xs font-semibold text-white shadow-xs transition hover:opacity-95"
+                      >
+                        {lightbox.selectLabel || "选用该项"}
+                      </button>
+                    )}
+                  </div>
+                </div>
+              </div>
+            )}
+          </>,
+          portalTarget.el
+        )
+      : null;
 
   return (
     <>
-      <div className="not-prose my-4 overflow-hidden rounded-2xl border border-claude-200/90 bg-gradient-to-br from-white via-[#fcfbf8] to-claude-50/50 shadow-sm">
-        {/* Header */}
-        <div className="flex flex-wrap items-start justify-between gap-2 border-b border-stone-200/80 bg-white/80 px-4 py-3">
-          <div className="flex min-w-0 flex-1 items-start gap-2">
-            <span className="brand-gradient-bg mt-0.5 inline-flex h-6 w-6 shrink-0 items-center justify-center rounded-lg text-white shadow-xs">
-              <Palette className="h-3.5 w-3.5" />
-            </span>
-            <div className="min-w-0 flex-1">
-              <div className="flex flex-wrap items-center gap-x-2 gap-y-1">
-                <span className="whitespace-nowrap text-[13px] font-semibold text-stone-900">
-                  {spec.title || "绘图风格与颜色搭配选择"}
-                </span>
-                {figureTitle && (
-                  <span className="rounded-full bg-stone-100 px-2 py-0.5 text-[11px] font-medium text-stone-600">
-                    {figureTitle}
-                  </span>
-                )}
-              </div>
-              {spec.summary && (
-                <p className="mt-0.5 text-[11.5px] leading-snug text-stone-500">{spec.summary}</p>
-              )}
-            </div>
-          </div>
-          <span className="shrink-0 whitespace-nowrap rounded-full bg-claude-100/90 px-2.5 py-0.5 text-[11px] font-medium text-claude-700">
-            含例图预览 · 自由搭配
-          </span>
-        </div>
-
-        {/* AI Smart Recommendation Banner */}
-        <div className="border-b border-claude-200/60 bg-gradient-to-r from-claude-50/90 via-amber-50/45 to-white px-4 py-3">
-          <div className="flex flex-wrap items-center justify-between gap-3">
-            <div className="flex min-w-0 flex-1 items-start gap-3">
-              {recStyleObj?.preview && (
-                <button
-                  type="button"
-                  onClick={() =>
-                    setLightbox({
-                      title: `AI 推荐风格 · ${recStyleObj.label}`,
-                      subtitle: recStyleObj.description,
-                      image: recStyleObj.preview!,
-                      badge: recStyleObj.tag,
-                      onSelect: () => setSelectedStyleId(recStyleObj.id),
-                      selectLabel: "选用此视觉风格",
-                    })
-                  }
-                  className="group relative hidden h-14 w-24 shrink-0 overflow-hidden rounded-lg border border-stone-200/90 bg-white shadow-xs sm:block"
-                  title="点击放大查看 AI 推荐风格例图"
-                >
-                  <img
-                    src={recStyleObj.preview}
-                    alt={recStyleObj.label}
-                    className="h-full w-full object-contain p-0.5 transition duration-200 group-hover:scale-105"
-                  />
-                  <span className="absolute right-1 bottom-1 inline-flex h-4 w-4 items-center justify-center rounded bg-stone-900/65 text-white opacity-0 transition group-hover:opacity-100">
-                    <Expand className="h-2.5 w-2.5" />
-                  </span>
-                </button>
-              )}
-              <div className="min-w-0 flex-1 space-y-1.5">
-                <div className="flex flex-wrap items-center gap-1.5">
-                  <span className="inline-flex items-center gap-1 rounded-full bg-claude-600 px-2 py-0.5 text-[10.5px] font-semibold text-white">
-                    <Sparkles className="h-3 w-3" />
-                    AI 智能推荐
-                  </span>
-                  <span className="text-xs font-semibold text-stone-800">
-                    {[recChartObj?.label, recStyleObj?.label, recPaletteObj?.label]
-                      .filter(Boolean)
-                      .join(" + ")}
-                  </span>
-                  {recPaletteObj && (
-                    <span className="inline-flex items-center gap-1 rounded-full border border-stone-200/80 bg-white px-2 py-0.5">
-                      {recPaletteObj.colors.slice(0, 5).map((hex) => (
-                        <span
-                          key={hex}
-                          className="inline-block h-2.5 w-2.5 rounded-full ring-1 ring-black/10"
-                          style={{ backgroundColor: hex }}
-                        />
-                      ))}
-                    </span>
-                  )}
-                </div>
-                <p className="text-[12px] leading-relaxed text-stone-600">
-                  {spec.ai_recommendation?.reason ||
-                    "结合当前学科属性、图表承载信息量与 Word/打印双场景可读性，优先推荐该组合以兼顾学术专业度与视觉层次。"}
-                </p>
-              </div>
-            </div>
-
-            {onConfirm && (
-              <button
-                type="button"
-                disabled={disabled}
-                onClick={() => handleApplyAndSend(true)}
-                className="brand-gradient-bg inline-flex shrink-0 items-center gap-1.5 rounded-xl px-3.5 py-2 text-xs font-semibold text-white shadow-xs transition hover:opacity-95 disabled:opacity-45"
-              >
-                <Sparkles className="h-3.5 w-3.5" />
-                <span>一键采用推荐</span>
-              </button>
-            )}
-          </div>
-        </div>
-
-        {/* Interactive Tabs */}
-        <div className="px-4 pt-3">
-          <div
-            role="tablist"
-            aria-label="绘图配置选项卡"
-            className="inline-flex w-full flex-wrap gap-1.5 rounded-xl bg-stone-100/90 p-1"
-          >
-            {tabs.map((tab) => {
-              const Icon = tab.icon;
-              const active = activeTab === tab.key;
-              return (
-                <button
-                  key={tab.key}
-                  type="button"
-                  role="tab"
-                  aria-selected={active}
-                  onClick={() => setActiveTab(tab.key)}
-                  className={`flex min-w-[110px] flex-1 items-center justify-center gap-1.5 rounded-lg px-3 py-2 text-xs font-medium transition ${
-                    active
-                      ? "bg-white text-stone-900 shadow-xs ring-1 ring-stone-200/80"
-                      : "text-stone-600 hover:bg-white/50 hover:text-stone-900"
-                  }`}
-                >
-                  <Icon className={`h-3.5 w-3.5 ${active ? "text-claude-600" : "text-stone-400"}`} />
-                  <span>{tab.label}</span>
-                  <span className="rounded-full bg-stone-100 px-1.5 py-0.5 text-[10px] font-semibold text-stone-500">
-                    {tab.count}
-                  </span>
-                  {tab.key === "palette" ? (
-                    <span className="ml-0.5 inline-flex items-center gap-0.5">
-                      {currentPalette.colors.slice(0, 3).map((hex) => (
-                        <span
-                          key={hex}
-                          className="inline-block h-2 w-2 rounded-full ring-1 ring-black/10"
-                          style={{ backgroundColor: hex }}
-                        />
-                      ))}
-                    </span>
-                  ) : (
-                    <span className="hidden max-w-[78px] truncate rounded bg-stone-100 px-1.5 py-0.5 text-[10px] text-stone-500 sm:inline-block">
-                      {tab.valueHint}
-                    </span>
-                  )}
-                </button>
-              );
-            })}
-          </div>
-
-          {/* Tab Panel: Chart Type (with real preview thumbnails + category filter) */}
-          {activeTab === "chart_type" && (
-            <div className="mt-3">
-              <div className="mb-2.5 flex flex-wrap items-center justify-between gap-2">
-                <div className="flex flex-wrap items-center gap-1.5">
-                  {aiChartIds.size > 0 && (
-                    <button
-                      type="button"
-                      onClick={() => setChartFilter("recommended")}
-                      className={`rounded-full px-2.5 py-1 text-[11px] font-medium transition ${
-                        chartFilter === "recommended"
-                          ? "bg-claude-600 text-white shadow-xs"
-                          : "bg-stone-100 text-stone-600 hover:bg-stone-200/70"
-                      }`}
-                    >
-                      本图推荐 ({aiChartIds.size})
-                    </button>
-                  )}
-                  <button
-                    type="button"
-                    onClick={() => setChartFilter("all")}
-                    className={`rounded-full px-2.5 py-1 text-[11px] font-medium transition ${
-                      chartFilter === "all"
-                        ? "bg-stone-900 text-white shadow-xs"
-                        : "bg-stone-100 text-stone-600 hover:bg-stone-200/70"
-                    }`}
-                  >
-                    全部图型 ({chartTypes.length})
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => setChartFilter("data")}
-                    className={`rounded-full px-2.5 py-1 text-[11px] font-medium transition ${
-                      chartFilter === "data"
-                        ? "bg-stone-900 text-white shadow-xs"
-                        : "bg-stone-100 text-stone-600 hover:bg-stone-200/70"
-                    }`}
-                  >
-                    科研数据图 ({dataChartCount})
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => setChartFilter("diagram")}
-                    className={`rounded-full px-2.5 py-1 text-[11px] font-medium transition ${
-                      chartFilter === "diagram"
-                        ? "bg-stone-900 text-white shadow-xs"
-                        : "bg-stone-100 text-stone-600 hover:bg-stone-200/70"
-                    }`}
-                  >
-                    架构与示意图 ({diagramChartCount})
-                  </button>
-                </div>
-                <span className="text-[11px] text-stone-400">点击缩略图右上角可放大查看例图</span>
-              </div>
-
-              <div className="grid max-h-[420px] grid-cols-1 gap-2.5 overflow-y-auto pr-0.5 sm:grid-cols-2 lg:grid-cols-3">
-                {visibleCharts.map((ct) => {
-                  const selected = ct.id === selectedChartId;
-                  const isRec = ct.id === recChartId;
-                  const previewUrl = ct.preview || resolveChartPreview(ct.id, ct.label, ct.description);
-                  return (
-                    <div
-                      key={ct.id}
-                      role="button"
-                      tabIndex={0}
-                      onClick={() => setSelectedChartId(ct.id)}
-                      onKeyDown={(e) => {
-                        if (e.key === "Enter" || e.key === " ") {
-                          e.preventDefault();
-                          setSelectedChartId(ct.id);
-                        }
-                      }}
-                      className={`group flex cursor-pointer flex-col overflow-hidden rounded-xl border text-left transition ${
-                        selected
-                          ? "border-claude-500 bg-claude-50/65 ring-1 ring-claude-400/50"
-                          : "border-stone-200/90 bg-white hover:border-claude-300 hover:bg-stone-50/50"
-                      }`}
-                    >
-                      {/* Thumbnail Preview */}
-                      <div className="relative aspect-[16/10] w-full overflow-hidden border-b border-stone-100 bg-white">
-                        <img
-                          src={previewUrl}
-                          alt={ct.label}
-                          loading="lazy"
-                          className="h-full w-full object-contain p-1.5 transition duration-200 group-hover:scale-[1.03]"
-                        />
-                        <div className="absolute top-1.5 left-1.5 flex items-center gap-1">
-                          <span className="rounded bg-white/90 px-1.5 py-0.5 text-[9.5px] font-medium text-stone-600 ring-1 ring-stone-200/80 backdrop-blur-xs">
-                            {ct.category === "diagram" ? "示意图" : "数据图"}
-                          </span>
-                          {isRec && (
-                            <span className="rounded bg-claude-600 px-1.5 py-0.5 text-[9.5px] font-semibold text-white shadow-xs">
-                              AI 推荐
-                            </span>
-                          )}
-                        </div>
-                        <button
-                          type="button"
-                          onClick={(e) => {
-                            e.stopPropagation();
-                            setLightbox({
-                              title: ct.label,
-                              subtitle: ct.description,
-                              image: previewUrl,
-                              badge: ct.tag || (ct.category === "diagram" ? "架构/示意图" : "科研数据图"),
-                              onSelect: () => setSelectedChartId(ct.id),
-                              selectLabel: "选用此图型",
-                            });
-                          }}
-                          className="absolute top-1.5 right-1.5 inline-flex h-6 w-6 items-center justify-center rounded-lg bg-stone-900/65 text-white opacity-80 backdrop-blur-xs transition hover:bg-stone-900 group-hover:opacity-100"
-                          title="放大查看例图"
-                        >
-                          <Expand className="h-3 w-3" />
-                        </button>
-                      </div>
-
-                      <div className="flex flex-1 flex-col gap-1 p-2.5">
-                        <div className="flex w-full items-center justify-between gap-1.5">
-                          <span className="truncate text-xs font-semibold text-stone-900">{ct.label}</span>
-                          <span
-                            className={`inline-flex h-4 w-4 shrink-0 items-center justify-center rounded-full border ${
-                              selected
-                                ? "border-claude-600 bg-claude-600 text-white"
-                                : "border-stone-300 bg-white"
-                            }`}
-                          >
-                            {selected && <Check className="h-2.5 w-2.5" />}
-                          </span>
-                        </div>
-                        <p className="line-clamp-2 text-[11px] leading-snug text-stone-500">{ct.description}</p>
-                      </div>
-                    </div>
-                  );
-                })}
-              </div>
-            </div>
-          )}
-
-          {/* Tab Panel: Visual Style (ALL 12 styles with real preview images + category filter) */}
-          {activeTab === "style" && (
-            <div className="mt-3">
-              <div className="mb-2.5 flex flex-wrap items-center justify-between gap-2">
-                <div className="flex flex-wrap items-center gap-1.5">
-                  <button
-                    type="button"
-                    onClick={() => setStyleFilter("all")}
-                    className={`rounded-full px-2.5 py-1 text-[11px] font-medium transition ${
-                      styleFilter === "all"
-                        ? "bg-stone-900 text-white shadow-xs"
-                        : "bg-stone-100 text-stone-600 hover:bg-stone-200/70"
-                    }`}
-                  >
-                    全部风格 ({styles.length})
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => setStyleFilter("diagram")}
-                    className={`rounded-full px-2.5 py-1 text-[11px] font-medium transition ${
-                      styleFilter === "diagram"
-                        ? "bg-stone-900 text-white shadow-xs"
-                        : "bg-stone-100 text-stone-600 hover:bg-stone-200/70"
-                    }`}
-                  >
-                    示意图视觉风 ({diagramStyleCount})
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => setStyleFilter("journal")}
-                    className={`rounded-full px-2.5 py-1 text-[11px] font-medium transition ${
-                      styleFilter === "journal"
-                        ? "bg-stone-900 text-white shadow-xs"
-                        : "bg-stone-100 text-stone-600 hover:bg-stone-200/70"
-                    }`}
-                  >
-                    期刊数据排版风 ({journalStyleCount})
-                  </button>
-                </div>
-                <span className="text-[11px] text-stone-400">支持点击例图放大查看细节</span>
-              </div>
-
-              <div className="grid max-h-[420px] grid-cols-1 gap-2.5 overflow-y-auto pr-0.5 sm:grid-cols-2 lg:grid-cols-3">
-                {visibleStyles.map((st) => {
-                  const selected = st.id === selectedStyleId;
-                  const isRec = st.id === recStyleId;
-                  const previewUrl = st.preview || resolveStylePreview(st.id, st.label, st.description);
-                  return (
-                    <div
-                      key={st.id}
-                      role="button"
-                      tabIndex={0}
-                      onClick={() => setSelectedStyleId(st.id)}
-                      onKeyDown={(e) => {
-                        if (e.key === "Enter" || e.key === " ") {
-                          e.preventDefault();
-                          setSelectedStyleId(st.id);
-                        }
-                      }}
-                      className={`group flex cursor-pointer flex-col overflow-hidden rounded-xl border text-left transition ${
-                        selected
-                          ? "border-claude-500 bg-claude-50/65 ring-1 ring-claude-400/50"
-                          : "border-stone-200/90 bg-white hover:border-claude-300 hover:bg-stone-50/50"
-                      }`}
-                    >
-                      {/* Style Example Image */}
-                      <div className="relative aspect-[16/10] w-full overflow-hidden border-b border-stone-100 bg-white">
-                        <img
-                          src={previewUrl}
-                          alt={st.label}
-                          loading="lazy"
-                          className="h-full w-full object-contain p-1.5 transition duration-200 group-hover:scale-[1.03]"
-                        />
-                        <div className="absolute top-1.5 left-1.5 flex items-center gap-1">
-                          <span className="rounded bg-white/90 px-1.5 py-0.5 text-[9.5px] font-medium text-stone-600 ring-1 ring-stone-200/80 backdrop-blur-xs">
-                            {st.category === "diagram" ? "示意图风" : "期刊风"}
-                          </span>
-                          {isRec && (
-                            <span className="rounded bg-claude-600 px-1.5 py-0.5 text-[9.5px] font-semibold text-white shadow-xs">
-                              AI 推荐
-                            </span>
-                          )}
-                        </div>
-                        <button
-                          type="button"
-                          onClick={(e) => {
-                            e.stopPropagation();
-                            setLightbox({
-                              title: st.label,
-                              subtitle: st.description,
-                              image: previewUrl,
-                              badge: st.tag,
-                              onSelect: () => setSelectedStyleId(st.id),
-                              selectLabel: "选用此视觉风格",
-                            });
-                          }}
-                          className="absolute top-1.5 right-1.5 inline-flex h-6 w-6 items-center justify-center rounded-lg bg-stone-900/65 text-white opacity-80 backdrop-blur-xs transition hover:bg-stone-900 group-hover:opacity-100"
-                          title="放大查看风格例图"
-                        >
-                          <Expand className="h-3 w-3" />
-                        </button>
-                      </div>
-
-                      <div className="flex flex-1 flex-col gap-1 p-2.5">
-                        <div className="flex w-full items-center justify-between gap-1.5">
-                          <div className="flex min-w-0 flex-wrap items-center gap-1">
-                            <span className="truncate text-xs font-semibold text-stone-900">{st.label}</span>
-                          </div>
-                          <span
-                            className={`inline-flex h-4 w-4 shrink-0 items-center justify-center rounded-full border ${
-                              selected
-                                ? "border-claude-600 bg-claude-600 text-white"
-                                : "border-stone-300 bg-white"
-                            }`}
-                          >
-                            {selected && <Check className="h-2.5 w-2.5" />}
-                          </span>
-                        </div>
-                        {st.tag && (
-                          <span className="w-fit rounded bg-stone-100 px-1.5 py-0.5 font-mono text-[9.5px] text-stone-500">
-                            {st.tag}
-                          </span>
-                        )}
-                        <p className="line-clamp-2 text-[11px] leading-snug text-stone-500">{st.description}</p>
-                      </div>
-                    </div>
-                  );
-                })}
-              </div>
-            </div>
-          )}
-
-          {/* Tab Panel: Color Palette (ALL 14 palettes with filter) */}
-          {activeTab === "palette" && (
-            <div className="mt-3">
-              <div className="mb-2.5 flex flex-wrap items-center gap-1.5">
-                <button
-                  type="button"
-                  onClick={() => setPaletteFilter("all")}
-                  className={`rounded-full px-2.5 py-1 text-[11px] font-medium transition ${
-                    paletteFilter === "all"
-                      ? "bg-stone-900 text-white shadow-xs"
-                      : "bg-stone-100 text-stone-600 hover:bg-stone-200/70"
-                  }`}
-                >
-                  全部配色 ({palettes.length})
-                </button>
-                <button
-                  type="button"
-                  onClick={() => setPaletteFilter("journal")}
-                  className={`rounded-full px-2.5 py-1 text-[11px] font-medium transition ${
-                    paletteFilter === "journal"
-                      ? "bg-stone-900 text-white shadow-xs"
-                      : "bg-stone-100 text-stone-600 hover:bg-stone-200/70"
-                  }`}
-                >
-                  顶刊/数据色板 ({journalPaletteCount})
-                </button>
-                <button
-                  type="button"
-                  onClick={() => setPaletteFilter("diagram")}
-                  className={`rounded-full px-2.5 py-1 text-[11px] font-medium transition ${
-                    paletteFilter === "diagram"
-                      ? "bg-stone-900 text-white shadow-xs"
-                      : "bg-stone-100 text-stone-600 hover:bg-stone-200/70"
-                  }`}
-                >
-                  柔彩/语义示意图色板 ({diagramPaletteCount})
-                </button>
-              </div>
-
-              <div className="grid max-h-[380px] grid-cols-1 gap-2 overflow-y-auto pr-0.5 sm:grid-cols-2">
-                {visiblePalettes.map((pal) => {
-                  const selected = pal.id === selectedPaletteId;
-                  const isRec = pal.id === recPaletteId;
-                  return (
-                    <button
-                      key={pal.id}
-                      type="button"
-                      onClick={() => setSelectedPaletteId(pal.id)}
-                      className={`flex flex-col items-start gap-2 rounded-xl border p-3 text-left transition ${
-                        selected
-                          ? "border-claude-500 bg-claude-50/70 ring-1 ring-claude-400/50"
-                          : "border-stone-200/90 bg-white hover:border-claude-300 hover:bg-stone-50/70"
-                      }`}
-                    >
-                      <div className="flex w-full items-center justify-between gap-2">
-                        <div className="flex flex-wrap items-center gap-1.5">
-                          <span className="text-xs font-semibold text-stone-900">{pal.label}</span>
-                          {pal.badge && (
-                            <span className="rounded bg-stone-100 px-1.5 py-0.5 text-[10px] text-stone-500">
-                              {pal.badge}
-                            </span>
-                          )}
-                          {isRec && (
-                            <span className="rounded-full bg-claude-100 px-1.5 py-0.5 text-[10px] font-semibold text-claude-700">
-                              AI 推荐
-                            </span>
-                          )}
-                        </div>
-                        <span
-                          className={`inline-flex h-4 w-4 shrink-0 items-center justify-center rounded-full border ${
-                            selected
-                              ? "border-claude-600 bg-claude-600 text-white"
-                              : "border-stone-300 bg-white"
-                          }`}
-                        >
-                          {selected && <Check className="h-2.5 w-2.5" />}
-                        </span>
-                      </div>
-
-                      {/* Swatch bar */}
-                      <div className="flex h-5 w-full overflow-hidden rounded-lg ring-1 ring-black/10">
-                        {pal.colors.slice(0, 6).map((hex) => (
-                          <div
-                            key={hex}
-                            className="h-full flex-1"
-                            style={{ backgroundColor: hex }}
-                            title={hex}
-                          />
-                        ))}
-                      </div>
-
-                      <p className="text-[11px] leading-snug text-stone-500">{pal.description}</p>
-                    </button>
-                  );
-                })}
-              </div>
-            </div>
-          )}
-
-          {/* Optional Custom Input */}
-          {spec.allow_custom_input !== false && (
-            <div className="mt-3">
-              <input
-                type="text"
-                value={customNote}
-                onChange={(e) => setCustomNote(e.target.value)}
-                placeholder="可选：补充细节要求（如指定主色号 #2B5B84、双栏尺寸、改为纵向排版等）…"
-                className="w-full rounded-xl border border-stone-200/90 bg-white px-3 py-2 text-xs text-stone-800 outline-none transition placeholder:text-stone-400 focus:border-claude-500"
-              />
-            </div>
-          )}
-        </div>
-
-        {/* Live Selection Footer */}
-        <div className="mt-3 flex flex-wrap items-center justify-between gap-2 border-t border-stone-200/80 bg-white/85 px-4 py-2.5">
-          <div className="flex min-w-0 flex-wrap items-center gap-2 text-[11.5px] text-stone-600">
-            <span className="font-medium text-stone-500">当前搭配：</span>
-            {currentChart && (
-              <span className="rounded-md bg-stone-100 px-2 py-0.5 font-medium text-stone-800">
-                {currentChart.label}
-              </span>
-            )}
-            <span className="rounded-md bg-stone-100 px-2 py-0.5 font-medium text-stone-800">
-              {currentStyle.label}
-            </span>
-            <span className="inline-flex items-center gap-1.5 rounded-md bg-stone-100 px-2 py-0.5 font-medium text-stone-800">
-              <span>{currentPalette.label}</span>
-              <span className="inline-flex items-center gap-0.5">
-                {currentPalette.colors.slice(0, 4).map((hex) => (
-                  <span
-                    key={hex}
-                    className="inline-block h-2.5 w-2.5 rounded-full ring-1 ring-black/10"
-                    style={{ backgroundColor: hex }}
-                  />
-                ))}
-              </span>
-            </span>
-            {isUsingRecommendation && (
-              <span className="text-[11px] font-medium text-claude-600">· 与 AI 推荐一致</span>
-            )}
-          </div>
-
-          {onConfirm && (
-            <button
-              type="button"
-              disabled={disabled}
-              onClick={() => handleApplyAndSend(false)}
-              className="inline-flex shrink-0 items-center gap-1.5 rounded-xl bg-stone-900 px-3.5 py-2 text-xs font-semibold text-white shadow-xs transition hover:bg-stone-800 disabled:opacity-45"
-            >
-              <Send className="h-3.5 w-3.5" />
-              <span>确认所选方案并绘图</span>
-            </button>
-          )}
-        </div>
-      </div>
-
-      {/* High-Resolution Preview Lightbox */}
-      {lightbox && (
-        <div
-          role="dialog"
-          aria-modal="true"
-          onClick={() => setLightbox(null)}
-          className="fixed inset-0 z-50 flex items-center justify-center bg-stone-950/70 p-4 backdrop-blur-xs"
-        >
-          <div
-            onClick={(e) => e.stopPropagation()}
-            className="flex max-h-[90vh] w-full max-w-3xl flex-col overflow-hidden rounded-2xl border border-stone-200 bg-white shadow-2xl"
-          >
-            <div className="flex items-start justify-between gap-3 border-b border-stone-200 px-4 py-3">
-              <div className="min-w-0">
-                <div className="flex flex-wrap items-center gap-2">
-                  <h4 className="text-sm font-semibold text-stone-900">{lightbox.title}</h4>
-                  {lightbox.badge && (
-                    <span className="rounded bg-stone-100 px-1.5 py-0.5 font-mono text-[10.5px] text-stone-600">
-                      {lightbox.badge}
-                    </span>
-                  )}
-                </div>
-                <p className="mt-0.5 text-xs text-stone-500">{lightbox.subtitle}</p>
-              </div>
-              <button
-                type="button"
-                onClick={() => setLightbox(null)}
-                className="inline-flex h-7 w-7 shrink-0 items-center justify-center rounded-lg text-stone-500 transition hover:bg-stone-100 hover:text-stone-900"
-                aria-label="关闭例图预览"
-              >
-                <X className="h-4 w-4" />
-              </button>
-            </div>
-            <div className="flex flex-1 items-center justify-center overflow-auto bg-stone-50 p-4">
-              <img
-                src={lightbox.image}
-                alt={lightbox.title}
-                className="max-h-[68vh] w-auto rounded-lg border border-stone-200/80 bg-white object-contain shadow-xs"
-              />
-            </div>
-            <div className="flex items-center justify-end gap-2 border-t border-stone-200 bg-white px-4 py-2.5">
-              <button
-                type="button"
-                onClick={() => setLightbox(null)}
-                className="rounded-xl border border-stone-200 px-3 py-1.5 text-xs font-medium text-stone-600 transition hover:bg-stone-50"
-              >
-                关闭
-              </button>
-              {lightbox.onSelect && (
-                <button
-                  type="button"
-                  onClick={() => {
-                    lightbox.onSelect?.();
-                    setLightbox(null);
-                  }}
-                  className="brand-gradient-bg rounded-xl px-3.5 py-1.5 text-xs font-semibold text-white shadow-xs transition hover:opacity-95"
-                >
-                  {lightbox.selectLabel || "选用该项"}
-                </button>
-              )}
-            </div>
-          </div>
-        </div>
-      )}
+      {inlineConversationCard}
+      {popupModal}
     </>
   );
 }
