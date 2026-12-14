@@ -345,8 +345,8 @@ def profile_dataset(
         "palette_recommendations": palette_recommendations,
         "plotting_reminder": (
             "调用 python_sandbox 正式绘图前，若用户未事先同时指定图型、视觉风格与配色，请先在回复中输出 ` ```visual-picker ` JSON 交互选项卡块"
-            "（内含基于数据剖析的 ai_recommendation 智能推荐与理由、推荐/备选 chart_types、styles 与配色 palettes: okabe_ito / nature_npg / academic_blue_violet / muted_morandi / science_aaas / grayscale_print），"
-            "前端会自动渲染为带色卡预览的选项卡供用户自由搭配（API 模式可同时配合 confirm_step）；"
+            "（内含基于数据剖析的 ai_recommendation 智能推荐与理由、推荐/备选 chart_types、styles 如 course/zh_core/nature/science/ieee/elsevier 与配色 palettes 如 okabe_ito/nature_npg/academic_blue_violet/muted_morandi/science_aaas/grayscale_print），"
+            "前端会自动渲染为带高清例图与全部 16 类图型/12 种风格/14 套色板预览的选项卡供用户自由搭配（API 模式可同时配合 confirm_step）；"
             "用户确认后再执行 `import cpw_plot_style as cps; cps.setup_academic_style(lang='zh', journal='<所选style>', palette='<所选palette>')` 并调用 `cps.audit_figure(fig)` 自检。"
         ),
     }

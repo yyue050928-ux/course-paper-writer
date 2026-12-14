@@ -331,7 +331,7 @@ def create_app(
             raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="账号不存在或已失效。")
         return user
 
-    app = FastAPI(title="Course Paper Writer API", version="0.4.6")
+    app = FastAPI(title="Course Paper Writer API", version="0.4.7")
     app.add_middleware(
         CORSMiddleware,
         allow_origins=list(cfg.cors_origins),

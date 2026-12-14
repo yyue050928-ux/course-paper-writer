@@ -131,6 +131,10 @@ class Settings:
         return self.prompts_dir / "skills"
 
     @property
+    def skill_refs_dir(self) -> Path:
+        return self.prompts_dir / "skill_refs"
+
+    @property
     def schemas_dir(self) -> Path:
         return self.project_root / "schemas"
 

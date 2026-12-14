@@ -702,7 +702,9 @@ class CodexTerminalUI:
             label = _TOOL_LABELS.get(name, name)
             detail = ""
             if name == "load_skill":
-                detail = _SCENARIO_LABELS.get(str(args.get("skill_name", "")), str(args.get("skill_name", "")))
+                base = _SCENARIO_LABELS.get(str(args.get("skill_name", "")), str(args.get("skill_name", "")))
+                ref = str(args.get("reference", "")).strip()
+                detail = f"{base} · {ref}" if ref else base
             elif name == "file_parser":
                 detail = str(args.get("file_path", ""))
             elif name in {"academic_search", "web_search"}:
@@ -725,7 +727,9 @@ class CodexTerminalUI:
             if res.get("ok"):
                 extra = ""
                 if name == "load_skill":
-                    extra = f" · {_SCENARIO_LABELS.get(str(res.get('skill_name', '')), res.get('skill_name', ''))}"
+                    base = _SCENARIO_LABELS.get(str(res.get("skill_name", "")), res.get("skill_name", ""))
+                    ref = str(res.get("reference", "")).strip()
+                    extra = f" · {base} · {ref}" if ref else f" · {base}"
                 elif name == "academic_search":
                     extra = f" · 命中 {res.get('count', len(res.get('results') or []))} 篇"
                 elif name == "python_sandbox":

@@ -124,7 +124,7 @@ if sys.platform == "darwin":
         bundle_identifier="io.github.coursepaperwriter.desktop",
         info_plist={
             "CFBundleDisplayName": "Course Paper Writer",
-            "CFBundleShortVersionString": "0.4.6",
+            "CFBundleShortVersionString": "0.4.7",
             "NSHighResolutionCapable": True,
         },
     )

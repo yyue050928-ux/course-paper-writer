@@ -82,6 +82,71 @@ ACADEMIC_PALETTES = {
         "#333333",  # Charcoal
         "#737373",  # Stone Gray
     ],
+    "p2_cool_research": [
+        "#1565C0",  # Research Blue
+        "#3949AB",  # Deep Periwinkle
+        "#006F65",  # Research Teal
+        "#5C6BC0",  # Soft Indigo
+        "#26A69A",  # Mint Teal
+        "#78909C",  # Cool Slate
+    ],
+    "p1_warm_ml": [
+        "#A93636",  # Warm Crimson
+        "#146C61",  # Deep Jade
+        "#6A5ACD",  # Soft SlateBlue
+        "#2F7430",  # Leaf Green
+        "#D97706",  # Warm Amber
+        "#3B82F6",  # Sky Blue
+    ],
+    "i1_illustrated_zones": [
+        "#2E6B9E",  # I1 Blue Accent
+        "#4E8D36",  # I1 Green Accent
+        "#C65A22",  # I1 Peach Accent
+        "#8B3B83",  # I1 Purple Accent
+        "#2F81A8",  # I1 Cyan Accent
+        "#9B7B1C",  # I1 Gold Accent
+        "#C94D42",  # I1 Coral Accent
+    ],
+    "blue_monochrome": [
+        "#1B3A5C",  # Deep Navy
+        "#2E6B9E",  # Nature Blue
+        "#42A5F5",  # Bright Blue
+        "#5BA0D0",  # Mid Blue
+        "#90CAF9",  # Soft Sky
+        "#607D8B",  # Blue Slate
+    ],
+    "purple_green": [
+        "#6A1B9A",  # Deep Purple
+        "#2E7D32",  # Deep Green
+        "#AB47BC",  # Orchid Purple
+        "#66BB6A",  # Fresh Green
+        "#7B1FA2",  # Violet
+        "#4A148C",  # Indigo Purple
+    ],
+    "teal_amber": [
+        "#00897B",  # ICLR Teal
+        "#FFB300",  # Vivid Amber
+        "#26A69A",  # Light Teal
+        "#37474F",  # Dark Slate
+        "#607D8B",  # Cool Gray
+        "#00695C",  # Deep Teal
+    ],
+    "navy_coral": [
+        "#1A3A5C",  # Journal Navy
+        "#E05A47",  # Warm Coral
+        "#5B7890",  # Muted Steel
+        "#D97757",  # Terracotta
+        "#334155",  # Slate Charcoal
+        "#B8860B",  # Antique Gold
+    ],
+    "forest_gold": [
+        "#2E7D32",  # Forest Green
+        "#C49A00",  # Burnished Gold
+        "#4E8D36",  # Meadow Green
+        "#6D8B6F",  # Sage Slate
+        "#33691E",  # Moss Dark
+        "#8D6E63",  # Warm Earth
+    ],
 }
 
 
@@ -90,11 +155,19 @@ def get_palette(name: str = "okabe_ito") -> list[str]:
     return list(ACADEMIC_PALETTES.get(name, OKABE_ITO))
 
 JOURNAL_PRESETS = {
-    "course": {"single_w": 4.5, "double_w": 6.8, "font_size": 9.5, "line_w": 1.2, "panel_style": "paren"},
-    "zh_core": {"single_w": 3.15, "double_w": 6.7, "font_size": 8.5, "line_w": 1.0, "panel_style": "paren"},
-    "nature": {"single_w": 3.5, "double_w": 7.2, "font_size": 7.0, "line_w": 0.75, "panel_style": "nature"},
-    "ieee": {"single_w": 3.5, "double_w": 7.16, "font_size": 8.5, "line_w": 1.0, "panel_style": "paren"},
-    "elsevier": {"single_w": 3.54, "double_w": 7.48, "font_size": 8.0, "line_w": 0.9, "panel_style": "upper_paren"},
+    "course": {"single_w": 4.5, "double_w": 6.8, "font_size": 9.5, "line_w": 1.2, "panel_style": "paren", "closed_box": False},
+    "zh_core": {"single_w": 3.15, "double_w": 6.7, "font_size": 8.5, "line_w": 1.0, "panel_style": "paren", "closed_box": True},
+    "nature": {"single_w": 3.5, "double_w": 7.2, "font_size": 7.0, "line_w": 0.75, "panel_style": "nature", "closed_box": False},
+    "science": {"single_w": 3.5, "double_w": 7.2, "font_size": 7.0, "line_w": 0.8, "panel_style": "science", "closed_box": False},
+    "ieee": {"single_w": 3.5, "double_w": 7.16, "font_size": 8.5, "line_w": 1.0, "panel_style": "paren", "closed_box": True},
+    "elsevier": {"single_w": 3.54, "double_w": 7.48, "font_size": 8.0, "line_w": 0.9, "panel_style": "upper_paren", "closed_box": True},
+    # Diagram / visual grammar presets (compatible with setup_academic_style)
+    "pastel_airy": {"single_w": 6.0, "double_w": 7.6, "font_size": 9.5, "line_w": 1.3, "panel_style": "paren", "closed_box": False},
+    "modern_technical": {"single_w": 5.8, "double_w": 7.6, "font_size": 8.5, "line_w": 1.0, "panel_style": "paren", "closed_box": True},
+    "illustrated_modular": {"single_w": 6.2, "double_w": 8.0, "font_size": 9.5, "line_w": 1.4, "panel_style": "paren", "closed_box": False},
+    "semantic_zones": {"single_w": 6.2, "double_w": 7.8, "font_size": 9.0, "line_w": 1.25, "panel_style": "paren", "closed_box": False},
+    "contrast_ablation": {"single_w": 5.6, "double_w": 7.4, "font_size": 8.5, "line_w": 1.15, "panel_style": "paren", "closed_box": False},
+    "dual_fidelity_loop": {"single_w": 6.0, "double_w": 7.8, "font_size": 9.0, "line_w": 1.2, "panel_style": "paren", "closed_box": False},
 }
 
 PANEL_STYLES = {
@@ -159,8 +232,8 @@ def setup_academic_style(
     base_fs = preset["font_size"]
     mpl.rcParams["axes.unicode_minus"] = False
     mpl.rcParams["axes.prop_cycle"] = mpl.cycler(color=palette_colors)
-    mpl.rcParams["axes.spines.top"] = False
-    mpl.rcParams["axes.spines.right"] = False
+    mpl.rcParams["axes.spines.top"] = bool(preset.get("closed_box", False))
+    mpl.rcParams["axes.spines.right"] = bool(preset.get("closed_box", False))
     mpl.rcParams["axes.grid"] = True
     mpl.rcParams["grid.alpha"] = 0.25
     mpl.rcParams["grid.linestyle"] = "--"

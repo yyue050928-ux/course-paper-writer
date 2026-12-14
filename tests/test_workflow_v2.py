@@ -75,6 +75,22 @@ def test_two_layer_eleven_skills_load_without_overwriting_scenario(v2_settings: 
     assert "Active Discipline Profile（当前学科大类：文史哲法" in prompt_after
     assert "Pre-Creation Discipline Gate" not in prompt_after
     assert "洋务运动" in prompt_after
+    # During intake with no uploaded files, post-selection materials prompt is injected
+    assert "Pre-Creation Materials Prompt" in prompt_after
+    assert "课程课件" in prompt_after
+    assert "书名 + 出版社" in prompt_after
+    assert "结课论文要求与格式模板" in prompt_after
+
+    # When files are already uploaded during intake, prompt switches to gentle completeness check
+    prompt_with_files = pm.build_system_prompt(state, uploaded_files=["第1章课件.pdf"])
+    assert "Pre-Creation Materials Prompt" not in prompt_with_files
+    assert "Pre-Creation Materials Check" in prompt_with_files
+
+    # Once moved past intake (e.g. drafting), materials prompt is no longer injected
+    state.stage = "drafting"
+    prompt_drafting = pm.build_system_prompt(state)
+    assert "Pre-Creation Materials Prompt" not in prompt_drafting
+    assert "Pre-Creation Materials Check" not in prompt_drafting
 
 
 def test_profile_dataset_small_n_guard_outliers_and_path_isolation(v2_settings: Settings, tmp_path: Path) -> None:
@@ -680,3 +696,70 @@ def test_v046_state_coercion_audit_reminder_and_docx_math_image_export(v2_settin
     assert "Δ" in full_text
     assert r"\frac" not in full_text
     assert "[图片未找到" not in full_text
+
+
+def test_full_upstream_antigravity_skills_bundled_and_loadable(v2_settings: Settings) -> None:
+    """Verify all 24 upstream Antigravity skills are bundled verbatim and on-demand loadable via load_skill."""
+    import asyncio
+    import re
+
+    from course_paper_writer.prompts import SKILL_SOURCE_MAP
+    from course_paper_writer.tools import ToolRegistry
+
+    pm = PromptManager(v2_settings)
+    store = SQLiteSessionStore(v2_settings.db_path)
+    tools = ToolRegistry(v2_settings, pm, store)
+    st = store.get_or_create_state("sess_skill_refs")
+
+    # 1. All 24 upstream skill directories exist under prompts/skill_refs/
+    all_sources = sorted({src for srcs in SKILL_SOURCE_MAP.values() for src in srcs})
+    assert len(all_sources) == 24
+    for src in all_sources:
+        assert (v2_settings.skill_refs_dir / src).is_dir(), f"Missing bundled upstream skill: {src}"
+
+    # 2. Every explicit reference path cited in prompts/skills/*.md resolves cleanly without ambiguity
+    backtick_ref = re.compile(r"`([^`\s<>]+\.(?:md|json|tex|py|m))`")
+    ignore_names = {"main.tex", "ref.bib", "layout.json", "source.png", "clean.png"}
+    checked_count = 0
+    for sk in VALID_SKILLS:
+        prompt_text = pm.load_skill_prompt(sk)
+        assert len(prompt_text) > 1500, f"Skill {sk} unexpectedly short ({len(prompt_text)} chars)"
+        for match in backtick_ref.finditer(prompt_text):
+            ref = match.group(1)
+            if "..." in ref or ref in ignore_names:
+                continue
+            canonical, content = pm.load_skill_reference(sk, ref)
+            assert canonical
+            assert len(content) > 20
+            checked_count += 1
+    assert checked_count >= 150
+
+    # 3. ToolRegistry load_skill supports default load, reference="list", direct reference read, and traversal block
+    res_main = asyncio.run(tools.execute("load_skill", {"skill_name": "diagram_architect"}, st))
+    assert res_main["ok"] is True
+    assert "fig-draw" in res_main["source_skills"]
+    assert "fig-draw/references/styles/现代柔彩空气风.md" in res_main["available_references"]
+    assert "RenderAudit@2" in res_main["instructions"]
+
+    res_list = asyncio.run(tools.execute("load_skill", {"skill_name": "math_modeling", "reference": "list"}, st))
+    assert res_list["ok"] is True
+    assert res_list["reference_count"] >= 50
+    assert "math-modeling-solver/references/model-selection-matrix.md" in res_list["available_references"]
+
+    res_ref = asyncio.run(
+        tools.execute(
+            "load_skill",
+            {"skill_name": "math_modeling", "reference": "math-modeling-solver/references/model-selection-matrix.md"},
+            st,
+        )
+    )
+    assert res_ref["ok"] is True
+    assert res_ref["reference"] == "math-modeling-solver/references/model-selection-matrix.md"
+    assert len(res_ref["instructions"]) > 2000
+
+    # Path traversal must be rejected
+    res_bad = asyncio.run(
+        tools.execute("load_skill", {"skill_name": "math_modeling", "reference": "../../router_system.md"}, st)
+    )
+    assert res_bad["ok"] is False
+

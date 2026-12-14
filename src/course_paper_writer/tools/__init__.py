@@ -88,8 +88,32 @@ class ToolRegistry:
 
         if name == "load_skill":
             skill_name = args.get("skill_name")
+            reference = str(args.get("reference") or "").strip()
             try:
+                if reference.lower() == "list":
+                    refs = self.prompts.list_skill_references(skill_name)
+                    return {
+                        "ok": True,
+                        "skill_name": skill_name,
+                        "source_skills": list(self.prompts.get_source_skills(skill_name)),
+                        "reference_count": len(refs),
+                        "available_references": refs,
+                    }
+                if reference:
+                    canonical_ref, ref_text = self.prompts.load_skill_reference(skill_name, reference)
+                    if skill_name not in state.loaded_skills:
+                        state.mark_skill_loaded(skill_name)
+                        self.store.save_state(state)
+                    return {
+                        "ok": True,
+                        "skill_name": skill_name,
+                        "reference": canonical_ref,
+                        "loaded_skills": state.loaded_skills,
+                        "instructions": ref_text,
+                    }
                 skill_text = self.prompts.load_skill_prompt(skill_name)
+                refs = self.prompts.list_skill_references(skill_name)
+                sources = list(self.prompts.get_source_skills(skill_name))
             except (ValueError, FileNotFoundError) as exc:
                 return {"ok": False, "error": str(exc)}
             state.mark_skill_loaded(skill_name)
@@ -97,8 +121,16 @@ class ToolRegistry:
             return {
                 "ok": True,
                 "skill_name": skill_name,
+                "source_skills": sources,
                 "loaded_skills": state.loaded_skills,
                 "instructions": skill_text,
+                "available_references": refs,
+                "reference_hint": (
+                    "以上为完整无精简的主技能规范。凡主规范中指明需要按需读取的参考文档、风格手册、决策矩阵、算法 Cookbook、代码模板或审校清单，"
+                    "请调用 `load_skill(skill_name=\""
+                    + str(skill_name)
+                    + "\", reference=\"<available_references中的相对路径>\")` 完整读取原文并严格执行，严禁凭印象精简或跳过。"
+                ),
             }
 
         if name == "update_session_state":

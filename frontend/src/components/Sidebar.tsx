@@ -307,7 +307,7 @@ export function Sidebar({
             onClick={() => !uploading && fileInputRef.current?.click()}
             className="cursor-pointer rounded-xl border border-dashed border-claude-200/90 bg-white/60 px-3 py-2.5 text-center text-[11px] text-stone-400 transition hover:border-claude-400 hover:text-claude-600"
           >
-            拖入课件 PPT / 指导书 / 数据表 / 源码
+            拖入课件 PPT / 电子教材 / 要求模板 / 数据与源码
           </div>
         ) : (
           <div className="max-h-24 space-y-1 overflow-y-auto">

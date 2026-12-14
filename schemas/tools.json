@@ -6,7 +6,7 @@
   "tools": [
     {
       "name": "load_skill",
-      "description": "按需加载本科课程主场景工作流（term_paper / lab_report / course_design / polish_and_defense）或跨场景专项能力模块（data_viz_advisor / citation_verifier / anti_defensive_polish / rubric_peer_review / literature_card / diagram_architect / math_modeling），保持主上下文精简且专业。",
+      "description": "按需加载完整无精简的主场景工作流（term_paper / lab_report / course_design / polish_and_defense）、跨场景专项能力模块（data_viz_advisor / citation_verifier / anti_defensive_polish / rubric_peer_review / literature_card / diagram_architect / math_modeling），以及其关联的原版 Antigravity 技能深度参考手册（风格规范、95+场景决策矩阵、算法Cookbook、Playbook、代码模板、18条绘图禁忌、12轴法医一致性审计与审稿清单等）。",
       "parameters": {
         "type": "object",
         "properties": {
@@ -25,7 +25,11 @@
               "diagram_architect",
               "math_modeling"
             ],
-            "description": "主场景：term_paper（结课论文）、lab_report（实验报告）、course_design（课程设计）、polish_and_defense（润色审校与答辩）；跨场景专项：data_viz_advisor（数据剖析与多面板科研绘图）、citation_verifier（多源引文字段核验）、anti_defensive_polish（反防御叙事与主文精炼）、rubric_peer_review（三视角盲审与12轴法医一致性终审）、literature_card（文献精读卡与证据链拆解）、diagram_architect（学术架构/机理/流程图设计）、math_modeling（数学建模拆题与多模型决策矩阵）。"
+            "description": "主场景：term_paper（结课论文）、lab_report（实验报告）、course_design（课程设计）、polish_and_defense（润色审校、返修回复与答辩PPT）；跨场景专项：data_viz_advisor（数据剖析与多面板科研绘图）、citation_verifier（多源引文字段核验与数据可用性）、anti_defensive_polish（反防御叙事与主文精炼）、rubric_peer_review（三视角独立盲审与12轴法医一致性终审）、literature_card（Sections 01-16文献精读卡与证据链拆解）、diagram_architect（学术架构/机理/流程图设计与可编辑PPT转制）、math_modeling（数学建模拆题、95+场景决策矩阵、论文与LaTeX规范）。"
+          },
+          "reference": {
+            "type": "string",
+            "description": "可选：按需读取该技能关联的原版 Antigravity 参考文档原文（填 available_references 中的相对路径，如 'fig-draw/references/styles/现代柔彩空气风.md'、'scipilot-figure-skill/references/viz_pitfalls.md'、'math-modeling-solver/references/model-selection-matrix.md'、'nature-reviewer/references/forensic-consistency-audit.md'）；传 'list' 可列出该技能全部可用参考文档路径；不传则加载主技能完整规范及可用参考文档目录。"
           }
         },
         "required": ["skill_name"],
