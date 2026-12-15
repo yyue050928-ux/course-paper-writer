@@ -264,43 +264,6 @@ export const ALL_STARTER_PROMPTS = new Set<string>(
   )
 );
 
-export const SPECIALIST_QUICK_ACTIONS: ReadonlyArray<{
-  label: string;
-  scenario: ScenarioType;
-  prompt: string;
-}> = [
-  {
-    label: "文献精读卡",
-    scenario: "term_paper",
-    prompt: "请加载 literature_card，对我上传的参考论文建立严格溯源的文献精读卡（含痛点、方法拆解、证据链矩阵与[分析]批判审视）。",
-  },
-  {
-    label: "数据剖析 & 科研绘图",
-    scenario: "lab_report",
-    prompt: "请加载 data_viz_advisor，先剖析我上传的实验数据表（样本量 n、分布与异常值），再推荐最合适的图型并用 Python 绘制带对齐标签和灰度检查的科研图。",
-  },
-  {
-    label: "学术架构 / 机理示意图",
-    scenario: "course_design",
-    prompt: "请加载 diagram_architect，基于我的源码/方法说明设计一张清晰克制的系统架构图或概念框架图（剔除无关工程脚手架，输出 Mermaid 或高清 SVG）。",
-  },
-  {
-    label: "数学建模选型",
-    scenario: "course_design",
-    prompt: "请加载 math_modeling，帮我拆解这道课程建模题的数学本质，并给出至少 2 个候选模型对比矩阵与适用边界：",
-  },
-  {
-    label: "引文多源核验",
-    scenario: "term_paper",
-    prompt: "请加载 citation_verifier 并调用 verify_references，逐条核验以下参考文献的 DOI、作者顺序、年份与卷期页码：",
-  },
-  {
-    label: "反防御去 AI 味",
-    scenario: "polish_and_defense",
-    prompt: "请加载 anti_defensive_polish，按五层诊断重构以下初稿的主文叙事与讨论情态词，消除心虚表达与 AI 套话（不改真实数据）：",
-  },
-];
-
 const DISCIPLINE_POPUP_CARDS: ReadonlyArray<{
   key: Exclude<DisciplineType, "">;
   label: string;
@@ -368,7 +331,6 @@ interface SessionOnboardingModalProps {
   onStepChange: (step: OnboardingStep) => void;
   onSelectDiscipline: (discipline: DisciplineType) => void;
   onSelectStarterCard: (card: StarterCardSpec) => void;
-  onSelectQuickAction: (action: { label: string; scenario: ScenarioType; prompt: string }) => void;
   onTriggerFileUpload: () => void;
   onTextbookTitleChange: (val: string) => void;
   onTextbookPublisherChange: (val: string) => void;
@@ -395,7 +357,6 @@ export function SessionOnboardingModal({
   onStepChange,
   onSelectDiscipline,
   onSelectStarterCard,
-  onSelectQuickAction,
   onTriggerFileUpload,
   onTextbookTitleChange,
   onTextbookPublisherChange,
@@ -601,24 +562,6 @@ export function SessionOnboardingModal({
                   </button>
                 );
               })}
-            </div>
-
-            <div className="mt-4 rounded-2xl border border-stone-200/80 bg-stone-50/65 p-3">
-              <div className="mb-2 text-[11px] font-semibold text-stone-500">
-                或直接选择单项学术任务：
-              </div>
-              <div className="flex flex-wrap gap-1.5">
-                {SPECIALIST_QUICK_ACTIONS.map((act) => (
-                  <button
-                    key={act.label}
-                    type="button"
-                    onClick={() => onSelectQuickAction(act)}
-                    className="rounded-full border border-claude-200/80 bg-white px-3 py-1 text-[11px] font-medium text-stone-600 shadow-2xs transition hover:border-claude-300 hover:bg-claude-50/60 hover:text-claude-700"
-                  >
-                    {act.label}
-                  </button>
-                ))}
-              </div>
             </div>
 
             <div className="mt-4 flex items-center justify-between border-t border-stone-200/70 pt-3.5">

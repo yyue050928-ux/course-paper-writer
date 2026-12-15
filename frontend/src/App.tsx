@@ -28,7 +28,6 @@ import {
   ALL_STARTER_PROMPTS,
   getScenarioTemplateLabel,
   SessionOnboardingModal,
-  SPECIALIST_QUICK_ACTIONS,
   type OnboardingStep,
   type StarterCardSpec,
 } from "./components/SessionOnboardingModal";
@@ -90,10 +89,7 @@ function saveOnboardedSessionIds(ids: Set<string>): void {
   }
 }
 
-const ALL_TEMPLATE_PROMPTS = new Set<string>([
-  ...Array.from(ALL_STARTER_PROMPTS),
-  ...SPECIALIST_QUICK_ACTIONS.map((a) => a.prompt),
-]);
+const ALL_TEMPLATE_PROMPTS = ALL_STARTER_PROMPTS;
 
 function ToolTraceChip({ trace }: { trace: ToolTraceItem }) {
   const [open, setOpen] = useState(false);
@@ -580,18 +576,6 @@ export default function App() {
       scenario: card.scenario,
       title: card.title,
       prompt: card.prompt,
-    });
-  };
-
-  const handleSelectQuickAction = (act: {
-    label: string;
-    scenario: ScenarioType;
-    prompt: string;
-  }) => {
-    void applyTaskSelection({
-      scenario: act.scenario,
-      title: act.label,
-      prompt: act.prompt,
     });
   };
 
@@ -1178,7 +1162,6 @@ export default function App() {
               onStepChange={(nextStep) => setOnboardingStep(nextStep)}
               onSelectDiscipline={(disc) => void handleOnboardingSelectDiscipline(disc)}
               onSelectStarterCard={handleSelectStarterCard}
-              onSelectQuickAction={handleSelectQuickAction}
               onTriggerFileUpload={() => composerFileRef.current?.click()}
               onTextbookTitleChange={setTextbookTitle}
               onTextbookPublisherChange={setTextbookPublisher}
