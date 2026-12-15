@@ -8,8 +8,10 @@ from course_paper_writer.config import Settings
 from course_paper_writer.state import (
     DISCIPLINE_BRIEFS,
     DISCIPLINE_LABELS,
+    PRIMARY_SCENARIOS,
     SessionState,
     SkillName,
+    StageType,
 )
 
 VALID_SKILLS: tuple[SkillName, ...] = (
@@ -107,6 +109,31 @@ _SCENARIO_TEMPLATE_LABELS: dict[str, str] = {
     "course_design": "课程设计要求与格式模板（课设任务书 / 评分标准 / 学院模板）",
     "lab_report": "实验报告要求与格式模板（实验指导书 / 报告模板 / 评分细则）",
     "polish_and_defense": "结课论文 / 课设 / 实验报告的要求模板与评分细则",
+}
+
+# Stage-aware active specialist skill matrix:
+# Primary scenario skills (PRIMARY_SCENARIOS) always stay expanded as the structural backbone;
+# specialist skills expand automatically only in stages where their detailed playbooks are needed
+# (or when temporarily pinned in the current stage via an explicit `load_skill` call).
+STAGE_ACTIVE_SPECIALIST_SKILLS: dict[StageType, frozenset[SkillName]] = {
+    "intake": frozenset({"literature_card", "diagram_architect", "math_modeling"}),
+    "grounding": frozenset({"literature_card", "data_viz_advisor", "math_modeling", "citation_verifier"}),
+    "outline_review": frozenset({"literature_card", "diagram_architect", "math_modeling", "data_viz_advisor"}),
+    "drafting": frozenset(
+        {"data_viz_advisor", "diagram_architect", "math_modeling", "anti_defensive_polish", "citation_verifier"}
+    ),
+    "auditing": frozenset({"rubric_peer_review", "anti_defensive_polish", "citation_verifier"}),
+    "delivered": frozenset({"rubric_peer_review", "anti_defensive_polish"}),
+}
+
+SKILL_FOLDED_DIGESTS: dict[SkillName, str] = {
+    "literature_card": "文献精读卡：忠于原文提取方法、证据链与局限性，严禁脱离已上传全文或检索摘要编造实验细节。",
+    "data_viz_advisor": "科研数据可视化顾问：绘前须先调 `profile_dataset` 剖析分布（禁 n<10 均值柱/双 Y 轴/饼图），出图前先给 `visual-picker`/`confirm_step` 选定图型与色盲安全配色。",
+    "diagram_architect": "学术架构与机理示意图：先抽取模块拓扑与数据流再绘图，出图前须展示图型+风格+配色选项卡经学生确认。",
+    "math_modeling": "数学建模拆题与论文规范：遵循问题重述→假设与符号表→模型建立求解→灵敏度检验闭环，新符号同步写入 `symbol_table`。",
+    "citation_verifier": "多源引文字段核验：所有引用须经 `academic_search` 或 `verify_references` 交叉核对作者、年份、标题与 DOI，零幻觉引文。",
+    "anti_defensive_polish": "反防御学术精炼与去 AI 味：聚焦核心贡献正面立论，剔除空洞套话、机械排比与主动示弱式免责声明。",
+    "rubric_peer_review": "三视角盲审与 12 轴法医一致性终审：对照评分点证据定位、符号术语表、图表编号及四道 `audit_gates` 逐项复核。",
 }
 
 
@@ -229,6 +256,109 @@ class PromptManager:
         canonical = target.relative_to(refs_root).as_posix()
         return canonical, self._read_cached(target)
 
+    @staticmethod
+    def _render_brief_contract_block(state: SessionState) -> str:
+        brief = state.assignment_brief
+        rubrics = state.rubric_items
+        if brief is None and not rubrics:
+            return ""
+
+        lines: list[str] = [
+            "# Assignment Brief & Rubric Contract（课程作业要求与采分靶心契约）",
+            "以下硬约束与采分点提取自任课教师任务书/评分标准，必须在规划大纲、分章撰写与终审导出全流程逐条闭环（**严禁在论文正文中掺杂内部 rubric JSON 标签，保持学术正文纯净**）：",
+        ]
+        if brief is not None:
+            if brief.task_summary:
+                lines.append(f"- **任务核心摘要**：{brief.task_summary}")
+            if brief.deadline:
+                lines.append(f"- **提交截止时间**：{brief.deadline}")
+            fc = brief.format_constraints
+            hard_rules: list[str] = []
+            if fc.min_words and fc.max_words:
+                hard_rules.append(f"字数 {fc.min_words}–{fc.max_words} 字")
+            elif fc.min_words:
+                hard_rules.append(f"字数不少于 {fc.min_words} 字")
+            elif fc.max_words:
+                hard_rules.append(f"字数不超过 {fc.max_words} 字")
+            if fc.min_references:
+                hard_rules.append(f"参考文献不少于 {fc.min_references} 篇")
+            if fc.required_sections:
+                hard_rules.append(f"必含模块：{' / '.join(fc.required_sections[:8])}")
+            if hard_rules:
+                lines.append(f"- **篇幅与结构硬约束**：{'；'.join(hard_rules)}")
+            if fc.font_and_layout_notes:
+                lines.append(f"- **版式与引用要求**：{fc.font_and_layout_notes}")
+            if brief.deliverables:
+                deliv_str = "、".join(
+                    f"{d.name}({'已完成' if d.completed else ('必交' if d.required else '选交')})"
+                    for d in brief.deliverables
+                )
+                lines.append(f"- **交付物清单**：{deliv_str}")
+            if brief.prohibitions:
+                lines.append(f"- **教师明确红线**：{'；'.join(brief.prohibitions[:5])}")
+
+        if rubrics:
+            lines.append("\n### 采分靶心对齐矩阵（Rubric Alignment Matrix）")
+            lines.append("| ID | 采分维度 | 权重 | 得分证据要求 | 承接章节 | 当前状态 / 证据定位 |")
+            lines.append("| :--- | :--- | :--- | :--- | :--- | :--- |")
+            status_map = {
+                "uncovered": "未覆盖",
+                "planned": "已规划入纲",
+                "partial": "部分落实",
+                "covered": "已覆盖",
+            }
+            for r in rubrics:
+                rid = r.rubric_id or "-"
+                w = r.weight or "-"
+                ev_req = (r.evidence_requirement or "按学科实证/推导规范落实").replace("|", "/")
+                secs = ", ".join(r.mapped_sections) if r.mapped_sections else "待分配"
+                st_label = status_map.get(r.coverage_status, r.coverage_status)
+                if r.evidence_pointer:
+                    st_label += f"（{r.evidence_pointer.replace('|', '/')}）"
+                lines.append(f"| {rid} | {r.criterion.replace('|', '/')} | {w} | {ev_req} | {secs} | {st_label} |")
+            lines.append(
+                "\n**采分闭环执行纪律**：\n"
+                "1. `outline_review` 阶段：大纲各章须通过 `update_session_state(outline_sections=[{..., \"rubric_ids\": [\"R1\"]}])` 认领全部采分点，杜绝高分值项悬空；\n"
+                "2. `drafting` / `auditing` 阶段：每当某章真正写出对应图表/推导/文献证据后，调用 `update_session_state(rubric_items=[{\"rubric_id\": \"R1\", \"coverage_status\": \"covered\", \"evidence_pointer\": \"第X节 图/表Y\"}])` 登记真实定位，严禁无定位空标 `covered`。"
+            )
+        return "\n".join(lines)
+
+    @staticmethod
+    def resolve_stage_skills(state: SessionState) -> tuple[list[SkillName], list[SkillName]]:
+        """Partition state.loaded_skills into (active_expanded_skills, folded_digest_skills) for state.stage."""
+        stage_set = STAGE_ACTIVE_SPECIALIST_SKILLS.get(state.stage, frozenset())
+        active: list[SkillName] = []
+        folded: list[SkillName] = []
+        for name in state.loaded_skills:
+            if name in PRIMARY_SCENARIOS or name in stage_set or state.pinned_skill == name:
+                active.append(name)
+            else:
+                folded.append(name)
+        return active, folded
+
+    def inspect_prompt_budget(
+        self,
+        state: SessionState,
+        uploaded_files: list[str] | None = None,
+    ) -> dict[str, object]:
+        """Compute active vs. folded skill breakdown and character savings for observability & tests."""
+        active_skills, folded_skills = self.resolve_stage_skills(state)
+        actual_prompt = self.build_system_prompt(state, uploaded_files=uploaded_files)
+        raw_folded_chars = sum(len(self.load_skill_prompt(sk)) for sk in folded_skills)
+        digest_chars = sum(len(SKILL_FOLDED_DIGESTS.get(sk, "")) + 40 for sk in folded_skills)
+        saved_chars = max(0, raw_folded_chars - digest_chars) if folded_skills else 0
+        baseline_chars = len(actual_prompt) + saved_chars
+        return {
+            "stage": state.stage,
+            "active_skills": active_skills,
+            "folded_skills": folded_skills,
+            "pinned_skill": state.pinned_skill,
+            "prompt_chars": len(actual_prompt),
+            "unfolded_baseline_chars": baseline_chars,
+            "saved_chars": saved_chars,
+            "saved_ratio": round(saved_chars / baseline_chars, 4) if baseline_chars > 0 else 0.0,
+        }
+
     def build_system_prompt(
         self,
         state: SessionState,
@@ -236,13 +366,27 @@ class PromptManager:
     ) -> str:
         sections: list[str] = [self.load_router_prompt()]
 
-        # Re-inject loaded skills so they persist reliably across turns & history trimming
+        # Stage-aware skill injection: expand primary scenario + stage-relevant (or explicitly pinned)
+        # specialist skills; fold non-stage historical specialist skills into 1-line digests.
         if state.loaded_skills:
-            skill_blocks = [
-                f"## Active Skill: {name}\n\n{self.load_skill_prompt(name)}"
-                for name in state.loaded_skills
-            ]
-            sections.append("# Active Loaded Skills\n\n" + "\n\n---\n\n".join(skill_blocks))
+            active_skills, folded_skills = self.resolve_stage_skills(state)
+            if active_skills:
+                skill_blocks = [
+                    f"## Active Skill: {name}\n\n{self.load_skill_prompt(name)}"
+                    for name in active_skills
+                ]
+                sections.append("# Active Loaded Skills\n\n" + "\n\n---\n\n".join(skill_blocks))
+            if folded_skills:
+                digest_lines = [
+                    f"- **`{name}`**：{SKILL_FOLDED_DIGESTS.get(name, '历史阶段已加载专项规范。')}"
+                    for name in folded_skills
+                ]
+                sections.append(
+                    f"# Folded Non-Stage Skills（跨阶段已折叠技能摘要 · 当前阶段：`{state.stage}`）\n"
+                    "以下专项技能在早期或其他阶段已加载，当前阶段自动折叠其长文细则以聚焦核心任务（核心红线仍须遵守；"
+                    "如当前步骤确需重温某项完整细则或参考文档，可再次调用 `load_skill(skill_name=\"...\")` 在本阶段临时展开）：\n"
+                    + "\n".join(digest_lines)
+                )
 
         # Inject active discipline profile OR pre-creation discipline gate
         discipline = state.project_meta.discipline
@@ -286,6 +430,11 @@ class PromptManager:
                     f"{template_label}】；如尚缺其中关键项且有助于对齐老师要求，可在回复末尾用 1 句话温和提醒补充（不强求）。"
                 )
 
+        # Inject structured Assignment Brief & Rubric Contract whenever present
+        brief_contract_block = self._render_brief_contract_block(state)
+        if brief_contract_block:
+            sections.append(brief_contract_block)
+
         # Inject global consistency ledger + guidance to keep it synced via update_session_state
         sections.append(
             "# Current Session State（全局一致性账本）\n"
@@ -298,7 +447,7 @@ class PromptManager:
             file_lines = "\n".join(f"- `{p}`" for p in uploaded_files)
             sections.append(
                 "# Available Session Files（当前会话已上传文件）\n"
-                "如需阅读以下文件内容，请调用 `file_parser`（大文件优先 `mode=\"outline\"`）：\n"
+                "如需阅读课程讲义/数据/代码请调用 `file_parser`（大文件优先 `mode=\"outline\"`）；若其中含课程任务书、评分标准或老师要求截图且尚未提取 `assignment_brief`，请优先调用 `parse_assignment_brief`：\n"
                 + file_lines
             )
 

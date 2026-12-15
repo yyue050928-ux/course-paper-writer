@@ -35,10 +35,21 @@
       "default": [],
       "description": "本会话已加载的场景主流程与专项能力模块列表。"
     },
+    "pinned_skill": {
+      "type": ["string", "null"],
+      "default": null,
+      "description": "当前阶段通过 load_skill 显式重激活临时展开的非本阶段专项技能；切换 stage 时自动清空。"
+    },
     "stage": {
       "type": "string",
       "enum": ["intake", "grounding", "outline_review", "drafting", "auditing", "delivered"],
       "description": "当前所处工作流阶段。"
+    },
+    "profiled_datasets": {
+      "type": "array",
+      "items": { "type": "string" },
+      "default": [],
+      "description": "本会话已通过 profile_dataset 完成统计剖析的数据集文件名列表。"
     },
     "project_meta": {
       "type": "object",
@@ -81,16 +92,84 @@
         }
       }
     },
+    "assignment_brief": {
+      "type": ["object", "null"],
+      "default": null,
+      "description": "从课程任务书、实验指导书、评分标准文档或微信群截图中提取的结构化作业要求契约。",
+      "properties": {
+        "source_files": {
+          "type": "array",
+          "items": { "type": "string" },
+          "default": []
+        },
+        "raw_excerpt": { "type": "string", "default": "" },
+        "task_summary": { "type": "string", "default": "" },
+        "deadline": { "type": "string", "default": "" },
+        "deliverables": {
+          "type": "array",
+          "default": [],
+          "items": {
+            "type": "object",
+            "required": ["name"],
+            "properties": {
+              "name": { "type": "string" },
+              "kind": {
+                "type": "string",
+                "enum": ["paper", "code", "slides", "dataset", "appendix", "other"],
+                "default": "paper"
+              },
+              "required": { "type": "boolean", "default": true },
+              "completed": { "type": "boolean", "default": false }
+            }
+          }
+        },
+        "format_constraints": {
+          "type": "object",
+          "properties": {
+            "min_words": { "type": ["integer", "null"], "default": null },
+            "max_words": { "type": ["integer", "null"], "default": null },
+            "min_references": { "type": ["integer", "null"], "default": null },
+            "required_sections": {
+              "type": "array",
+              "items": { "type": "string" },
+              "default": []
+            },
+            "font_and_layout_notes": { "type": "string", "default": "" },
+            "template_file": { "type": "string", "default": "" }
+          }
+        },
+        "prohibitions": {
+          "type": "array",
+          "items": { "type": "string" },
+          "default": []
+        },
+        "confirmed_by_user": { "type": "boolean", "default": false }
+      }
+    },
     "rubric_items": {
       "type": "array",
-      "description": "从课程任务书/评分细则提取的采分点清单。",
+      "description": "从课程任务书/评分细则提取的采分点与覆盖证据追踪清单。",
       "items": {
         "type": "object",
         "required": ["criterion", "covered"],
         "properties": {
+          "rubric_id": { "type": "string", "description": "稳定采分点编号，如 R1, R2" },
           "criterion": { "type": "string" },
           "weight": { "type": "string" },
-          "covered": { "type": "boolean", "default": false }
+          "evidence_requirement": { "type": "string", "description": "满足该采分点所需的图表/数据/推导/文献证据要求" },
+          "mapped_sections": {
+            "type": "array",
+            "items": { "type": "string" },
+            "default": [],
+            "description": "承接该采分点的大纲章节编号列表"
+          },
+          "coverage_status": {
+            "type": "string",
+            "enum": ["uncovered", "planned", "partial", "covered"],
+            "default": "uncovered"
+          },
+          "covered": { "type": "boolean", "default": false },
+          "evidence_pointer": { "type": "string", "description": "正文中实际落实该采分点的定位（如 第3.2节表2 / 图3-1）" }
         }
       },
       "default": []
@@ -109,7 +188,13 @@
             "type": "string",
             "enum": ["pending", "in_progress", "completed", "revised"]
           },
-          "summary": { "type": "string", "description": "已完成章节的 2-3 句摘要，供后续章节衔接使用" }
+          "summary": { "type": "string", "description": "已完成章节的 2-3 句摘要，供后续章节衔接使用" },
+          "rubric_ids": {
+            "type": "array",
+            "items": { "type": "string" },
+            "default": [],
+            "description": "本章负责覆盖的采分点编号列表（如 [\"R1\", \"R2\"]）"
+          }
         }
       },
       "default": []

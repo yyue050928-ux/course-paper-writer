@@ -66,16 +66,69 @@
             },
             "additionalProperties": false
           },
+          "assignment_brief": {
+            "type": "object",
+            "description": "更新结构化课程作业要求契约（任务摘要、截止时间、交付物清单、格式字数文献下限约束、红线禁忌与用户确认标记）。",
+            "properties": {
+              "task_summary": { "type": "string" },
+              "deadline": { "type": "string" },
+              "deliverables": {
+                "type": "array",
+                "items": {
+                  "type": "object",
+                  "properties": {
+                    "name": { "type": "string" },
+                    "kind": {
+                      "type": "string",
+                      "enum": ["paper", "code", "slides", "dataset", "appendix", "other"]
+                    },
+                    "required": { "type": "boolean" },
+                    "completed": { "type": "boolean" }
+                  },
+                  "required": ["name"]
+                }
+              },
+              "format_constraints": {
+                "type": "object",
+                "properties": {
+                  "min_words": { "type": "integer", "minimum": 100 },
+                  "max_words": { "type": "integer", "minimum": 100 },
+                  "min_references": { "type": "integer", "minimum": 0 },
+                  "required_sections": { "type": "array", "items": { "type": "string" } },
+                  "font_and_layout_notes": { "type": "string" },
+                  "template_file": { "type": "string" }
+                }
+              },
+              "prohibitions": { "type": "array", "items": { "type": "string" } },
+              "confirmed_by_user": { "type": "boolean" }
+            },
+            "additionalProperties": false
+          },
           "rubric_items": {
             "type": "array",
+            "description": "更新评分采分点、大纲章节映射与完成证据定位。标记 coverage_status 为 covered 时必须提供具体 evidence_pointer。",
             "items": {
               "type": "object",
               "properties": {
-                "criterion": { "type": "string" },
-                "weight": { "type": "string" },
-                "covered": { "type": "boolean" }
-              },
-              "required": ["criterion"]
+                "rubric_id": { "type": "string", "description": "采分点编号，如 R1、R2；局部更新已有条目时可按编号匹配。" },
+                "criterion": { "type": "string", "description": "采分点具体要求描述。" },
+                "weight": { "type": "string", "description": "分值或权重，如 20% 或 15分。" },
+                "evidence_requirement": { "type": "string", "description": "拿到该采分点所需的实证/图表/推导/代码证据。" },
+                "mapped_sections": {
+                  "type": "array",
+                  "items": { "type": "string" },
+                  "description": "承接该采分点的章节编号列表。"
+                },
+                "coverage_status": {
+                  "type": "string",
+                  "enum": ["uncovered", "planned", "partial", "covered"]
+                },
+                "covered": { "type": "boolean" },
+                "evidence_pointer": {
+                  "type": "string",
+                  "description": "正文中落实该采分点的具体位置（如 '第3.2节 表2 与 图3-1'）。"
+                }
+              }
             }
           },
           "outline_sections": {
@@ -87,7 +140,12 @@
                 "title": { "type": "string" },
                 "target_words": { "type": "integer" },
                 "status": { "type": "string", "enum": ["pending", "in_progress", "completed", "revised"] },
-                "summary": { "type": "string" }
+                "summary": { "type": "string" },
+                "rubric_ids": {
+                  "type": "array",
+                  "items": { "type": "string" },
+                  "description": "本章负责覆盖的采分点编号列表（如 [\"R1\", \"R3\"]）。"
+                }
               },
               "required": ["section_id", "title"]
             }
@@ -162,6 +220,30 @@
               },
               "required": ["gate_id", "status"]
             }
+          }
+        },
+        "additionalProperties": false
+      }
+    },
+    {
+      "name": "parse_assignment_brief",
+      "description": "从学生上传的课程任务书、实验指导书、评分细则（PDF/DOCX/PPTX/TXT）、老师通知截图（PNG/JPG/WEBP）或直接粘贴的作业要求文本中，结构化提取课程名、推荐学科大类与主场景、字数区间、参考文献篇数下限、必选章节、格式规范、交付物清单、红线禁忌与带权重评分采分点（Rubric），并自动同步至全局一致性账本。",
+      "parameters": {
+        "type": "object",
+        "properties": {
+          "file_paths": {
+            "type": "array",
+            "items": { "type": "string" },
+            "description": "可选：已上传至当前会话的任务书文档或要求截图文件名列表（如 [\"课程论文要求.pdf\", \"微信通知截图.png\"]）。"
+          },
+          "raw_text": {
+            "type": "string",
+            "description": "可选：学生直接发送或粘贴的课程作业要求、评分标准或群通知原文。"
+          },
+          "apply_to_state": {
+            "type": "boolean",
+            "default": true,
+            "description": "是否自动将提取出的 assignment_brief、rubric_items 及尚未填写的课程名/字数目标写入当前会话账本。"
           }
         },
         "additionalProperties": false

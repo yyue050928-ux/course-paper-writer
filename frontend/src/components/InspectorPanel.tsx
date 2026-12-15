@@ -9,15 +9,23 @@ import {
   Download,
   FileOutput,
   ListTree,
+  Pencil,
+  Plus,
   Presentation,
   ShieldCheck,
+  Target,
+  Trash2,
+  Wand2,
   X,
 } from "lucide-react";
 import { api } from "../api";
 import type {
   ArtifactItem,
+  AssignmentBrief,
   AuditGateStatus,
   CitationStyleType,
+  RubricCoverageStatus,
+  RubricItem,
   SessionState,
   VerificationStatus,
 } from "../types";
@@ -42,11 +50,25 @@ const GATE_STYLE_MAP: Record<AuditGateStatus, { label: string; cls: string }> = 
   pending: { label: "待检", cls: "bg-stone-100 text-stone-500" },
 };
 
+const RUBRIC_STATUS_MAP: Record<RubricCoverageStatus, { label: string; cls: string }> = {
+  covered: { label: "已覆盖", cls: "bg-emerald-50 text-emerald-700 ring-emerald-200/80" },
+  partial: { label: "部分落实", cls: "bg-amber-50 text-amber-700 ring-amber-200/80" },
+  planned: { label: "已入大纲", cls: "bg-sky-50 text-sky-700 ring-sky-200/80" },
+  uncovered: { label: "未覆盖", cls: "bg-claude-50 text-claude-700 ring-claude-200/80" },
+};
+
 interface Props {
   state: SessionState | null;
   artifacts: ArtifactItem[];
   onQuickPrompt: (prompt: string) => void;
   onCitationStyleChange?: (style: CitationStyleType) => void;
+  onUpdateBrief?: (payload: {
+    assignment_brief?: Partial<AssignmentBrief> | null;
+    rubric_items?: RubricItem[];
+    confirmed_by_user?: boolean;
+  }) => Promise<void> | void;
+  onParseBriefText?: (rawText: string) => Promise<void> | void;
+  savingBrief?: boolean;
   onClose?: () => void;
   /** Frameless desktop window: leave room for the window buttons in the top-right corner. */
   reserveTitleBar?: boolean;
@@ -60,6 +82,9 @@ export function InspectorPanel({
   artifacts,
   onQuickPrompt,
   onCitationStyleChange,
+  onUpdateBrief,
+  onParseBriefText,
+  savingBrief = false,
   onClose,
   reserveTitleBar = false,
   onToggleMaximize,
@@ -68,6 +93,14 @@ export function InspectorPanel({
   const [copiedIdx, setCopiedIdx] = useState<number | null>(null);
   const [showCitationMenu, setShowCitationMenu] = useState(false);
   const citationMenuRef = useRef<HTMLDivElement | null>(null);
+
+  const [editingBrief, setEditingBrief] = useState(false);
+  const [pasteText, setPasteText] = useState("");
+  const [draftMinWords, setDraftMinWords] = useState("");
+  const [draftMaxWords, setDraftMaxWords] = useState("");
+  const [draftMinRefs, setDraftMinRefs] = useState("");
+  const [draftDeadline, setDraftDeadline] = useState("");
+  const [draftRubrics, setDraftRubrics] = useState<RubricItem[]>([]);
 
   useEffect(() => {
     if (!showCitationMenu) return;
@@ -83,11 +116,86 @@ export function InspectorPanel({
   const currentCitationStyle: CitationStyleType = state?.project_meta.citation_style || "gbt7714";
 
   const outlines = state?.outline_sections || [];
+  const brief = state?.assignment_brief || null;
   const rubrics = state?.rubric_items || [];
   const auditGates = state?.audit_gates || [];
   const refs = state?.verified_references || [];
   const placeholders = state?.placeholders || [];
   const openPlaceholders = placeholders.filter((p) => !p.resolved).length;
+
+  const hasBriefOrRubrics =
+    rubrics.length > 0 ||
+    Boolean(
+      brief &&
+        (brief.task_summary ||
+          brief.deadline ||
+          brief.format_constraints.min_words ||
+          brief.format_constraints.max_words ||
+          brief.format_constraints.min_references ||
+          brief.deliverables.length > 0)
+    );
+
+  const openBriefEditor = () => {
+    const fc = brief?.format_constraints;
+    setDraftMinWords(fc?.min_words ? String(fc.min_words) : "");
+    setDraftMaxWords(fc?.max_words ? String(fc.max_words) : "");
+    setDraftMinRefs(fc?.min_references ? String(fc.min_references) : "");
+    setDraftDeadline(brief?.deadline || "");
+    setDraftRubrics(
+      rubrics.length > 0
+        ? rubrics.map((r, idx) => ({
+            ...r,
+            rubric_id: r.rubric_id || `R${idx + 1}`,
+          }))
+        : [{ rubric_id: "R1", criterion: "", weight: "", covered: false, coverage_status: "uncovered" }]
+    );
+    setEditingBrief(true);
+  };
+
+  const handleSaveBriefDraft = async () => {
+    if (!onUpdateBrief) return;
+    const parseOptInt = (val: string): number | null => {
+      const n = parseInt(val.trim(), 10);
+      return Number.isFinite(n) && n > 0 ? n : null;
+    };
+    const cleanedRubrics = draftRubrics
+      .filter((r) => r.criterion.trim().length > 0)
+      .map((r, idx) => ({
+        ...r,
+        rubric_id: r.rubric_id || `R${idx + 1}`,
+        criterion: r.criterion.trim(),
+        weight: (r.weight || "").trim(),
+      }));
+
+    await onUpdateBrief({
+      assignment_brief: {
+        deadline: draftDeadline.trim(),
+        format_constraints: {
+          min_words: parseOptInt(draftMinWords),
+          max_words: parseOptInt(draftMaxWords),
+          min_references: parseOptInt(draftMinRefs),
+          required_sections: brief?.format_constraints.required_sections || [],
+          font_and_layout_notes: brief?.format_constraints.font_and_layout_notes || "",
+          template_file: brief?.format_constraints.template_file || "",
+        },
+      },
+      rubric_items: cleanedRubrics,
+      confirmed_by_user: true,
+    });
+    setEditingBrief(false);
+  };
+
+  const toggleExtraDeliverable = (delivIdx: number) => {
+    if (!brief || !onUpdateBrief) return;
+    const nextDeliverables = brief.deliverables.map((d, idx) =>
+      idx === delivIdx ? { ...d, completed: !d.completed } : d
+    );
+    void onUpdateBrief({
+      assignment_brief: {
+        deliverables: nextDeliverables,
+      },
+    });
+  };
 
   const copyRef = async (text: string, idx: number) => {
     try {
@@ -220,6 +328,293 @@ export function InspectorPanel({
       <div className="flex-1 overflow-y-auto p-4">
         {tab === "outline" && (
           <div className="space-y-4">
+            {/* Assignment Brief & Rubric Alignment Matrix */}
+            <div
+              data-testid="inspector-brief-matrix"
+              className="rounded-2xl border border-claude-200/80 bg-white/90 p-3 shadow-2xs"
+            >
+              <div className="flex items-center justify-between gap-1.5">
+                <div className="flex items-center gap-1.5 text-[11px] font-semibold text-stone-800">
+                  <Target className="h-3.5 w-3.5 shrink-0 text-claude-600" />
+                  <span>作业要求与评分点</span>
+                  {rubrics.length > 0 && (
+                    <span className="font-mono text-[10px] text-claude-600">
+                      {rubrics.filter((r) => r.covered || r.coverage_status === "covered").length}/{rubrics.length}
+                    </span>
+                  )}
+                </div>
+
+                {onUpdateBrief && (
+                  <button
+                    type="button"
+                    onClick={() => (editingBrief ? setEditingBrief(false) : openBriefEditor())}
+                    className="inline-flex items-center gap-1 rounded-lg px-2 py-0.5 text-[10px] font-medium text-claude-700 transition hover:bg-claude-50"
+                  >
+                    <Pencil className="h-2.5 w-2.5" />
+                    <span>{editingBrief ? "取消" : hasBriefOrRubrics ? "编辑" : "导入要求"}</span>
+                  </button>
+                )}
+              </div>
+
+              {editingBrief ? (
+                <div className="mt-2.5 space-y-2.5 border-t border-stone-200/75 pt-2.5 text-[11px]">
+                  {onParseBriefText && (
+                    <div className="space-y-1.5 rounded-xl bg-claude-50/55 p-2">
+                      <textarea
+                        rows={2}
+                        value={pasteText}
+                        onChange={(e) => setPasteText(e.target.value)}
+                        placeholder="粘贴老师作业要求/评分标准原文，一键自动提取…"
+                        className="w-full resize-none rounded-lg border border-stone-200 bg-white px-2 py-1.5 text-[11px] text-stone-800 placeholder:text-stone-400 focus:border-claude-400 focus:outline-none"
+                      />
+                      <button
+                        type="button"
+                        disabled={savingBrief || !pasteText.trim()}
+                        onClick={async () => {
+                          await onParseBriefText(pasteText.trim());
+                          setPasteText("");
+                          setEditingBrief(false);
+                        }}
+                        className="brand-gradient-bg inline-flex w-full items-center justify-center gap-1 rounded-lg py-1 text-[10.5px] font-semibold text-white transition hover:opacity-95 disabled:opacity-45"
+                      >
+                        <Wand2 className="h-3 w-3" />
+                        <span>{savingBrief ? "正在解析…" : "一键提取作业要求与评分点"}</span>
+                      </button>
+                    </div>
+                  )}
+
+                  <div className="grid grid-cols-2 gap-1.5">
+                    <input
+                      type="number"
+                      value={draftMinWords}
+                      onChange={(e) => setDraftMinWords(e.target.value)}
+                      placeholder="最低字数 (如 3000)"
+                      className="rounded-lg border border-stone-200 bg-white px-2 py-1 text-[11px] text-stone-800 focus:border-claude-400 focus:outline-none"
+                    />
+                    <input
+                      type="number"
+                      value={draftMaxWords}
+                      onChange={(e) => setDraftMaxWords(e.target.value)}
+                      placeholder="字数上限 (可选)"
+                      className="rounded-lg border border-stone-200 bg-white px-2 py-1 text-[11px] text-stone-800 focus:border-claude-400 focus:outline-none"
+                    />
+                    <input
+                      type="number"
+                      value={draftMinRefs}
+                      onChange={(e) => setDraftMinRefs(e.target.value)}
+                      placeholder="文献下限 (如 10)"
+                      className="rounded-lg border border-stone-200 bg-white px-2 py-1 text-[11px] text-stone-800 focus:border-claude-400 focus:outline-none"
+                    />
+                    <input
+                      type="text"
+                      value={draftDeadline}
+                      onChange={(e) => setDraftDeadline(e.target.value)}
+                      placeholder="截止时间 (可选)"
+                      className="rounded-lg border border-stone-200 bg-white px-2 py-1 text-[11px] text-stone-800 focus:border-claude-400 focus:outline-none"
+                    />
+                  </div>
+
+                  <div className="space-y-1.5">
+                    <div className="flex items-center justify-between text-[10.5px] font-medium text-stone-500">
+                      <span>评分点清单</span>
+                      <button
+                        type="button"
+                        onClick={() =>
+                          setDraftRubrics((prev) => [
+                            ...prev,
+                            {
+                              rubric_id: `R${prev.length + 1}`,
+                              criterion: "",
+                              weight: "",
+                              covered: false,
+                              coverage_status: "uncovered",
+                            },
+                          ])
+                        }
+                        className="inline-flex items-center gap-0.5 text-claude-600 hover:text-claude-800"
+                      >
+                        <Plus className="h-3 w-3" /> 新增
+                      </button>
+                    </div>
+
+                    {draftRubrics.map((dr, idx) => (
+                      <div key={idx} className="flex items-center gap-1">
+                        <input
+                          type="text"
+                          value={dr.criterion}
+                          onChange={(e) =>
+                            setDraftRubrics((prev) =>
+                              prev.map((item, i) => (i === idx ? { ...item, criterion: e.target.value } : item))
+                            )
+                          }
+                          placeholder={`R${idx + 1} 评分项（如：文献综述）`}
+                          className="min-w-0 flex-1 rounded-lg border border-stone-200 bg-white px-2 py-1 text-[11px] text-stone-800 focus:border-claude-400 focus:outline-none"
+                        />
+                        <input
+                          type="text"
+                          value={dr.weight || ""}
+                          onChange={(e) =>
+                            setDraftRubrics((prev) =>
+                              prev.map((item, i) => (i === idx ? { ...item, weight: e.target.value } : item))
+                            )
+                          }
+                          placeholder="20%"
+                          className="w-12 shrink-0 rounded-lg border border-stone-200 bg-white px-1.5 py-1 text-center text-[11px] text-stone-800 focus:border-claude-400 focus:outline-none"
+                        />
+                        <button
+                          type="button"
+                          onClick={() => setDraftRubrics((prev) => prev.filter((_, i) => i !== idx))}
+                          className="shrink-0 rounded p-1 text-stone-400 hover:bg-rose-50 hover:text-rose-600"
+                          title="删除该评分项"
+                        >
+                          <Trash2 className="h-3 w-3" />
+                        </button>
+                      </div>
+                    ))}
+                  </div>
+
+                  <button
+                    type="button"
+                    disabled={savingBrief}
+                    onClick={() => void handleSaveBriefDraft()}
+                    className="w-full rounded-xl bg-stone-900 py-1.5 text-[11px] font-semibold text-white transition hover:bg-claude-700 disabled:opacity-50"
+                  >
+                    {savingBrief ? "保存中…" : "保存作业要求"}
+                  </button>
+                </div>
+              ) : !hasBriefOrRubrics ? (
+                <p className="mt-1.5 text-[11px] leading-relaxed text-stone-400">
+                  上传任务书/要求截图，或点击右上角「导入要求」，系统会自动帮你核对字数、文献篇数和每一项评分点的完成情况。
+                </p>
+              ) : (
+                <div className="mt-2 space-y-2">
+                  {/* Hard format constraint chips */}
+                  {(brief?.format_constraints.min_words ||
+                    brief?.format_constraints.max_words ||
+                    brief?.format_constraints.min_references ||
+                    brief?.deadline) && (
+                    <div className="flex flex-wrap gap-1 text-[10px]">
+                      {(brief.format_constraints.min_words || brief.format_constraints.max_words) && (
+                        <span className="rounded-full bg-stone-100 px-2 py-0.5 font-medium text-stone-700">
+                          {brief.format_constraints.min_words && brief.format_constraints.max_words
+                            ? `${brief.format_constraints.min_words}–${brief.format_constraints.max_words}字`
+                            : brief.format_constraints.min_words
+                              ? `≥${brief.format_constraints.min_words}字`
+                              : `≤${brief.format_constraints.max_words}字`}
+                        </span>
+                      )}
+                      {brief.format_constraints.min_references && (
+                        <span className="rounded-full bg-stone-100 px-2 py-0.5 font-medium text-stone-700">
+                          文献≥{brief.format_constraints.min_references}篇
+                        </span>
+                      )}
+                      {brief.deadline && (
+                        <span className="max-w-full truncate rounded-full bg-amber-50 px-2 py-0.5 font-medium text-amber-800">
+                          截止: {brief.deadline}
+                        </span>
+                      )}
+                    </div>
+                  )}
+
+                  {/* Extra non-paper deliverables checklist */}
+                  {brief && brief.deliverables.some((d) => d.kind !== "paper") && (
+                    <div className="flex flex-wrap gap-1">
+                      {brief.deliverables.map((d, dIdx) => {
+                        if (d.kind === "paper") return null;
+                        return (
+                          <button
+                            key={`${d.kind}_${dIdx}`}
+                            type="button"
+                            onClick={() => toggleExtraDeliverable(dIdx)}
+                            title="点击切换该配套交付物的准备状态"
+                            className={`inline-flex items-center gap-1 rounded-lg px-2 py-0.5 text-[10px] font-medium ring-1 transition ${
+                              d.completed
+                                ? "bg-emerald-50 text-emerald-700 ring-emerald-200/80 line-through"
+                                : "bg-amber-50/70 text-amber-800 ring-amber-200/80 hover:bg-amber-100/70"
+                            }`}
+                          >
+                            <Check className={`h-2.5 w-2.5 ${d.completed ? "opacity-100" : "opacity-35"}`} />
+                            <span className="max-w-[200px] truncate">{d.name}</span>
+                          </button>
+                        );
+                      })}
+                    </div>
+                  )}
+
+                  {/* Rubric alignment rows */}
+                  {rubrics.length > 0 && (
+                    <div className="space-y-1.5">
+                      {rubrics.map((item, i) => {
+                        const effStatus: RubricCoverageStatus =
+                          item.coverage_status || (item.covered ? "covered" : "uncovered");
+                        const st = RUBRIC_STATUS_MAP[effStatus] || RUBRIC_STATUS_MAP.uncovered;
+                        const rid = item.rubric_id || `R${i + 1}`;
+                        return (
+                          <div
+                            key={`${rid}_${item.criterion}`}
+                            className="rounded-xl bg-stone-50/85 px-2.5 py-2 text-[11px] ring-1 ring-stone-200/80"
+                          >
+                            <div className="flex items-start justify-between gap-1.5">
+                              <div className="min-w-0 flex-1 font-medium text-stone-800">
+                                <span className="mr-1 font-mono text-[10px] font-semibold text-claude-600">
+                                  {rid}
+                                </span>
+                                <span>{item.criterion}</span>
+                                {item.weight && (
+                                  <span className="ml-1 text-[10px] font-semibold text-amber-700">
+                                    ({item.weight})
+                                  </span>
+                                )}
+                              </div>
+                              <span
+                                className={`shrink-0 rounded-full px-1.5 py-0.5 text-[9.5px] font-medium ring-1 ${st.cls}`}
+                              >
+                                {st.label}
+                              </span>
+                            </div>
+
+                            {item.evidence_requirement && effStatus !== "covered" && (
+                              <p className="mt-1 text-[10px] leading-snug text-stone-500">
+                                要求：{item.evidence_requirement}
+                              </p>
+                            )}
+
+                            <div className="mt-1 flex flex-wrap items-center justify-between gap-1 text-[10px]">
+                              <div className="min-w-0 truncate text-stone-500">
+                                {item.evidence_pointer ? (
+                                  <span className="text-emerald-700">已写位置：{item.evidence_pointer}</span>
+                                ) : item.mapped_sections && item.mapped_sections.length > 0 ? (
+                                  <span>安排章节：{item.mapped_sections.join(", ")}</span>
+                                ) : (
+                                  <span className="text-stone-400">暂未安排章节</span>
+                                )}
+                              </div>
+
+                              {effStatus !== "covered" && (
+                                <button
+                                  type="button"
+                                  onClick={() =>
+                                    onQuickPrompt(
+                                      `请帮我重点补充并完善评分项 ${rid}「${item.criterion}」${
+                                        item.evidence_requirement ? `（得分要求：${item.evidence_requirement}）` : ""
+                                      }，写完后顺便标记对应的章节位置。`
+                                    )
+                                  }
+                                  className="shrink-0 font-semibold text-claude-600 hover:text-claude-800 hover:underline"
+                                >
+                                  去补齐 →
+                                </button>
+                              )}
+                            </div>
+                          </div>
+                        );
+                      })}
+                    </div>
+                  )}
+                </div>
+              )}
+            </div>
+
             {outlines.length === 0 ? (
               <div className="rounded-2xl border border-dashed border-claude-200/80 bg-white/60 p-4 text-center text-xs text-stone-400">
                 大纲确认后将自动同步各章节字数与写作进度。
@@ -246,8 +641,18 @@ export function InspectorPanel({
                           </span>
                         )}
                       </div>
-                      {sec.target_words && (
-                        <div className="mt-1 text-[10px] text-stone-400">预计约 {sec.target_words} 字</div>
+                      {(sec.target_words || (sec.rubric_ids && sec.rubric_ids.length > 0)) && (
+                        <div className="mt-1 flex flex-wrap items-center gap-1.5 text-[10px] text-stone-400">
+                          {sec.target_words && <span>预计约 {sec.target_words} 字</span>}
+                          {(sec.rubric_ids || []).map((rid) => (
+                            <span
+                              key={rid}
+                              className="rounded bg-claude-50 px-1.5 py-0.5 font-mono text-[9.5px] font-semibold text-claude-700"
+                            >
+                              {rid}
+                            </span>
+                          ))}
+                        </div>
                       )}
                       {sec.summary && (
                         <p className="mt-1.5 text-[11px] leading-relaxed text-stone-500">{sec.summary}</p>
@@ -286,34 +691,6 @@ export function InspectorPanel({
                       </div>
                     );
                   })}
-                </div>
-              </div>
-            )}
-
-            {rubrics.length > 0 && (
-              <div>
-                <div className="mb-2 flex items-center justify-between text-[11px] font-semibold text-stone-500">
-                  <span>课程采分点对齐</span>
-                  <span className="font-mono text-[10px] text-claude-600">
-                    {rubrics.filter((r) => r.covered).length}/{rubrics.length}
-                  </span>
-                </div>
-                <div className="space-y-1">
-                  {rubrics.map((item, i) => (
-                    <div
-                      key={`${item.criterion}_${i}`}
-                      className="flex items-center justify-between gap-2 rounded-lg bg-white/80 px-2.5 py-1.5 text-[11px] ring-1 ring-stone-200/80"
-                    >
-                      <span className="truncate text-stone-700">{item.criterion}</span>
-                      <span
-                        className={`shrink-0 text-[10px] font-medium ${
-                          item.covered ? "text-emerald-700" : "text-claude-500"
-                        }`}
-                      >
-                        {item.covered ? "已覆盖" : item.weight || "待补"}
-                      </span>
-                    </div>
-                  ))}
                 </div>
               </div>
             )}

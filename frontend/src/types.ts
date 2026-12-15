@@ -197,10 +197,46 @@ export interface TerminologyEntry {
   variants_avoided?: string;
 }
 
+export type RubricCoverageStatus = "uncovered" | "planned" | "partial" | "covered";
+
+export type DeliverableKind = "paper" | "code" | "slides" | "dataset" | "appendix" | "other";
+
+export interface DeliverableItem {
+  name: string;
+  kind: DeliverableKind;
+  required: boolean;
+  completed: boolean;
+}
+
+export interface FormatConstraints {
+  min_words?: number | null;
+  max_words?: number | null;
+  min_references?: number | null;
+  required_sections: string[];
+  font_and_layout_notes: string;
+  template_file: string;
+}
+
+export interface AssignmentBrief {
+  source_files: string[];
+  raw_excerpt: string;
+  task_summary: string;
+  deadline: string;
+  deliverables: DeliverableItem[];
+  format_constraints: FormatConstraints;
+  prohibitions: string[];
+  confirmed_by_user: boolean;
+}
+
 export interface RubricItem {
+  rubric_id?: string;
   criterion: string;
   weight?: string;
+  evidence_requirement?: string;
+  mapped_sections?: string[];
+  coverage_status?: RubricCoverageStatus;
   covered: boolean;
+  evidence_pointer?: string;
 }
 
 export interface OutlineSection {
@@ -209,6 +245,7 @@ export interface OutlineSection {
   target_words?: number | null;
   status: "pending" | "in_progress" | "completed" | "revised";
   summary: string;
+  rubric_ids?: string[];
 }
 
 export interface SymbolEntry {
@@ -249,6 +286,7 @@ export interface SessionState {
   loaded_skills: SkillName[];
   stage: StageType;
   project_meta: ProjectMeta;
+  assignment_brief?: AssignmentBrief | null;
   rubric_items?: RubricItem[];
   outline_sections: OutlineSection[];
   symbol_table: SymbolEntry[];
@@ -256,6 +294,20 @@ export interface SessionState {
   verified_references: VerifiedReference[];
   placeholders: PlaceholderItem[];
   audit_gates?: AuditGate[];
+}
+
+export interface BriefParseResponse {
+  ok: boolean;
+  error?: string;
+  engine?: string;
+  course_name?: string;
+  inferred_discipline?: DisciplineType;
+  inferred_scenario?: ScenarioType | null;
+  inferred_citation_style?: CitationStyleType | null;
+  assignment_brief?: AssignmentBrief;
+  rubric_items?: RubricItem[];
+  warnings?: string[];
+  state: SessionState;
 }
 
 export interface SessionListItem {
@@ -442,6 +494,7 @@ export const STAGE_LABELS: Record<StageType, string> = {
 export const TOOL_LABELS: Record<string, string> = {
   load_skill: "加载技能规范",
   update_session_state: "同步状态账本",
+  parse_assignment_brief: "解析作业要求与评分点",
   file_parser: "解析课程文档",
   profile_dataset: "剖析数据与选图顾问",
   academic_search: "检索学术文献",

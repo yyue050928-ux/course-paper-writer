@@ -1,9 +1,11 @@
-import { useRef } from "react";
+import { useRef, useState } from "react";
 import {
   ArrowLeft,
   ArrowRight,
   BookOpenText,
   Check,
+  ChevronDown,
+  ChevronUp,
   Compass,
   Cpu,
   Download,
@@ -17,10 +19,14 @@ import {
   Paperclip,
   Search,
   Sparkles,
+  Target,
   UploadCloud,
+  Wand2,
 } from "lucide-react";
 import type {
+  AssignmentBrief,
   DisciplineType,
+  RubricItem,
   ScenarioType,
   TextbookCandidate,
   UploadedFileItem,
@@ -328,10 +334,18 @@ interface SessionOnboardingModalProps {
   textbookResults: TextbookCandidate[];
   importingTextbookId: string;
   importedTextbookIds: string[];
+  assignmentBrief?: AssignmentBrief | null;
+  rubricItems?: RubricItem[];
+  parsingBrief?: boolean;
   onStepChange: (step: OnboardingStep) => void;
   onSelectDiscipline: (discipline: DisciplineType) => void;
   onSelectStarterCard: (card: StarterCardSpec) => void;
   onTriggerFileUpload: () => void;
+  onUploadAndParseBrief?: (opts: {
+    files?: File[];
+    rawText?: string;
+    useExistingFiles?: boolean;
+  }) => void;
   onTextbookTitleChange: (val: string) => void;
   onTextbookPublisherChange: (val: string) => void;
   onSearchTextbooks: () => void;
@@ -354,10 +368,14 @@ export function SessionOnboardingModal({
   textbookResults,
   importingTextbookId,
   importedTextbookIds,
+  assignmentBrief,
+  rubricItems = [],
+  parsingBrief = false,
   onStepChange,
   onSelectDiscipline,
   onSelectStarterCard,
   onTriggerFileUpload,
+  onUploadAndParseBrief,
   onTextbookTitleChange,
   onTextbookPublisherChange,
   onSearchTextbooks,
@@ -366,6 +384,21 @@ export function SessionOnboardingModal({
   onComplete,
 }: SessionOnboardingModalProps) {
   const textbookTitleInputRef = useRef<HTMLInputElement | null>(null);
+  const briefFileInputRef = useRef<HTMLInputElement | null>(null);
+  const [fastLaneOpen, setFastLaneOpen] = useState(false);
+  const [briefFiles, setBriefFiles] = useState<File[]>([]);
+  const [briefRawText, setBriefRawText] = useState("");
+
+  const hasParsedContract =
+    rubricItems.length > 0 ||
+    Boolean(
+      assignmentBrief &&
+        (assignmentBrief.task_summary ||
+          assignmentBrief.deadline ||
+          assignmentBrief.format_constraints.min_words ||
+          assignmentBrief.format_constraints.max_words ||
+          assignmentBrief.format_constraints.min_references)
+    );
 
   const disciplineBadge = discipline ? DISCIPLINE_LABELS[discipline] : "通用学科";
   const effectiveTaskTitle =
@@ -457,6 +490,124 @@ export function SessionOnboardingModal({
                 点击科目后将自动弹出该学科对应的写作任务选项卡，并为你匹配专属论证结构、图表规范与终审门禁。
               </p>
             </div>
+
+            {/* Optional Fast-Lane: Parse Assignment Brief Document / Screenshot / Text */}
+            {onUploadAndParseBrief && (
+              <div
+                data-testid="brief-fast-lane"
+                className="mb-4 overflow-hidden rounded-2xl border border-claude-200/90 bg-gradient-to-r from-claude-50/70 via-amber-50/45 to-white"
+              >
+                <input
+                  ref={briefFileInputRef}
+                  type="file"
+                  multiple
+                  accept=".pdf,.docx,.pptx,.txt,.md,.png,.jpg,.jpeg,.webp,.bmp"
+                  className="hidden"
+                  onChange={(e) => {
+                    if (e.target.files?.length) {
+                      setBriefFiles(Array.from(e.target.files));
+                      e.target.value = "";
+                    }
+                  }}
+                />
+                <button
+                  type="button"
+                  onClick={() => setFastLaneOpen((v) => !v)}
+                  className="flex w-full items-center justify-between gap-2 px-3.5 py-2.5 text-left transition hover:bg-claude-50/60"
+                >
+                  <div className="flex min-w-0 items-center gap-2">
+                    <span className="brand-gradient-bg inline-flex h-6 w-6 shrink-0 items-center justify-center rounded-lg text-white shadow-2xs">
+                      <Wand2 className="h-3.5 w-3.5" />
+                    </span>
+                    <div className="min-w-0">
+                      <div className="flex flex-wrap items-center gap-1.5 text-xs font-semibold text-stone-800">
+                        <span>手头有任务书、评分标准或群通知截图？一键解析预填</span>
+                        <span className="rounded-full bg-amber-100/90 px-1.5 py-0.5 text-[10px] font-medium text-amber-800">
+                          省时快车道
+                        </span>
+                      </div>
+                      <p className="truncate text-[11px] text-stone-500">
+                        自动识别学科、写作类型、字数/文献要求与评分标准（支持 PDF / Word / 截图 / 文本）
+                      </p>
+                    </div>
+                  </div>
+                  {fastLaneOpen ? (
+                    <ChevronUp className="h-4 w-4 shrink-0 text-stone-400" />
+                  ) : (
+                    <ChevronDown className="h-4 w-4 shrink-0 text-stone-400" />
+                  )}
+                </button>
+
+                {fastLaneOpen && (
+                  <div className="space-y-2.5 border-t border-claude-200/60 bg-white/85 px-3.5 py-3">
+                    <div className="flex flex-wrap items-center gap-2">
+                      <button
+                        type="button"
+                        disabled={parsingBrief}
+                        onClick={() => briefFileInputRef.current?.click()}
+                        className="inline-flex items-center gap-1.5 rounded-xl border border-claude-200 bg-claude-50/65 px-3 py-1.5 text-xs font-medium text-claude-700 transition hover:bg-claude-100/75 disabled:opacity-50"
+                      >
+                        <Paperclip className="h-3.5 w-3.5" />
+                        选择任务书文档或要求截图
+                      </button>
+                      {briefFiles.length > 0 ? (
+                        <div className="flex flex-wrap items-center gap-1 text-[11px] text-emerald-700">
+                          {briefFiles.map((bf) => (
+                            <span
+                              key={bf.name}
+                              className="max-w-[180px] truncate rounded-md bg-emerald-50 px-2 py-0.5 font-medium ring-1 ring-emerald-200/80"
+                            >
+                              {bf.name}
+                            </span>
+                          ))}
+                        </div>
+                      ) : (
+                        <span className="text-[11px] text-stone-400">
+                          支持 PDF · DOCX · PPTX · PNG/JPG 截图
+                        </span>
+                      )}
+                    </div>
+
+                    <textarea
+                      rows={3}
+                      value={briefRawText}
+                      onChange={(e) => setBriefRawText(e.target.value)}
+                      placeholder="也可直接在此粘贴老师在微信群/教务系统发布的课程作业要求、字数规定与评分细则…"
+                      className="w-full resize-none rounded-xl border border-stone-200/90 bg-white px-3 py-2 text-xs leading-relaxed text-stone-800 placeholder:text-stone-400 focus:border-claude-400 focus:outline-none"
+                    />
+
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="text-[11px] text-stone-400">
+                        提取结果可在右侧「作业要求与评分点」中随时核对或修改
+                      </span>
+                      <button
+                        type="button"
+                        disabled={parsingBrief || (briefFiles.length === 0 && !briefRawText.trim())}
+                        onClick={() =>
+                          onUploadAndParseBrief({
+                            files: briefFiles,
+                            rawText: briefRawText.trim(),
+                          })
+                        }
+                        className="brand-gradient-bg inline-flex items-center gap-1.5 rounded-xl px-3.5 py-1.5 text-xs font-semibold text-white shadow-2xs transition hover:opacity-95 disabled:opacity-45"
+                      >
+                        {parsingBrief ? (
+                          <>
+                            <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                            正在提取作业要求…
+                          </>
+                        ) : (
+                          <>
+                            <Wand2 className="h-3.5 w-3.5" />
+                            一键解析并自动填写
+                          </>
+                        )}
+                      </button>
+                    </div>
+                  </div>
+                )}
+              </div>
+            )}
 
             <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-2">
               {DISCIPLINE_POPUP_CARDS.map((item) => {
@@ -849,19 +1000,109 @@ export function SessionOnboardingModal({
 
             {/* Uploaded / Imported Files Readiness Strip */}
             {files.length > 0 && (
-              <div className="mt-3 flex flex-wrap items-center gap-1.5 rounded-xl border border-emerald-200/90 bg-emerald-50/65 px-3 py-2 text-[11px] text-emerald-800">
-                <Check className="h-3.5 w-3.5 shrink-0 text-emerald-600" />
-                <span className="font-semibold">已就绪 {files.length} 份资料：</span>
-                {files.slice(0, 5).map((f) => (
-                  <span
-                    key={f.name}
-                    className="max-w-[180px] truncate rounded-md bg-white/90 px-2 py-0.5 text-[10.5px] font-medium text-stone-700 ring-1 ring-emerald-200/80"
+              <div className="mt-3 flex flex-wrap items-center justify-between gap-2 rounded-xl border border-emerald-200/90 bg-emerald-50/65 px-3 py-2 text-[11px] text-emerald-800">
+                <div className="flex flex-wrap items-center gap-1.5">
+                  <Check className="h-3.5 w-3.5 shrink-0 text-emerald-600" />
+                  <span className="font-semibold">已就绪 {files.length} 份资料：</span>
+                  {files.slice(0, 5).map((f) => (
+                    <span
+                      key={f.name}
+                      className="max-w-[180px] truncate rounded-md bg-white/90 px-2 py-0.5 text-[10.5px] font-medium text-stone-700 ring-1 ring-emerald-200/80"
+                    >
+                      {f.name}
+                    </span>
+                  ))}
+                  {files.length > 5 && (
+                    <span className="text-[10.5px] text-emerald-700">等 {files.length} 份</span>
+                  )}
+                </div>
+
+                {onUploadAndParseBrief && (
+                  <button
+                    type="button"
+                    disabled={parsingBrief}
+                    onClick={() => onUploadAndParseBrief({ useExistingFiles: true })}
+                    className="inline-flex shrink-0 items-center gap-1 rounded-lg bg-white px-2.5 py-1 text-[11px] font-semibold text-claude-700 ring-1 ring-claude-200/90 transition hover:bg-claude-50 disabled:opacity-50"
                   >
-                    {f.name}
+                    {parsingBrief ? (
+                      <>
+                        <Loader2 className="h-3 w-3 animate-spin" />
+                        解析中…
+                      </>
+                    ) : (
+                      <>
+                        <Wand2 className="h-3 w-3 text-claude-500" />
+                        {hasParsedContract ? "重新提取作业要求" : "从已传资料提取作业要求"}
+                      </>
+                    )}
+                  </button>
+                )}
+              </div>
+            )}
+
+            {/* Extracted Assignment Brief & Rubric Contract Preview */}
+            {hasParsedContract && (
+              <div
+                data-testid="onboarding-brief-summary"
+                className="mt-3 rounded-2xl border border-claude-200/85 bg-claude-50/45 p-3 text-xs"
+              >
+                <div className="flex flex-wrap items-center justify-between gap-1.5">
+                  <div className="flex items-center gap-1.5 font-semibold text-stone-800">
+                    <Target className="h-3.5 w-3.5 text-claude-600" />
+                    <span>已提取作业要求与评分点</span>
+                  </div>
+                  <span className="text-[10.5px] text-stone-400">
+                    进入对话后可在右侧栏随时修改
                   </span>
-                ))}
-                {files.length > 5 && (
-                  <span className="text-[10.5px] text-emerald-700">等 {files.length} 份</span>
+                </div>
+
+                <div className="mt-2 flex flex-wrap items-center gap-1.5 text-[11px]">
+                  {(assignmentBrief?.format_constraints.min_words ||
+                    assignmentBrief?.format_constraints.max_words) && (
+                    <span className="rounded-full bg-white px-2.5 py-0.5 font-medium text-stone-700 ring-1 ring-stone-200/90">
+                      字数：
+                      {assignmentBrief.format_constraints.min_words &&
+                      assignmentBrief.format_constraints.max_words
+                        ? `${assignmentBrief.format_constraints.min_words}–${assignmentBrief.format_constraints.max_words} 字`
+                        : assignmentBrief.format_constraints.min_words
+                          ? `≥${assignmentBrief.format_constraints.min_words} 字`
+                          : `≤${assignmentBrief.format_constraints.max_words} 字`}
+                    </span>
+                  )}
+                  {assignmentBrief?.format_constraints.min_references && (
+                    <span className="rounded-full bg-white px-2.5 py-0.5 font-medium text-stone-700 ring-1 ring-stone-200/90">
+                      参考文献 ≥{assignmentBrief.format_constraints.min_references} 篇
+                    </span>
+                  )}
+                  {assignmentBrief?.deadline && (
+                    <span className="rounded-full bg-amber-50 px-2.5 py-0.5 font-medium text-amber-800 ring-1 ring-amber-200/80">
+                      截止：{assignmentBrief.deadline}
+                    </span>
+                  )}
+                </div>
+
+                {rubricItems.length > 0 && (
+                  <div className="mt-2 flex flex-wrap gap-1.5">
+                    {rubricItems.slice(0, 6).map((r, idx) => (
+                      <span
+                        key={`${r.rubric_id || idx}_${r.criterion}`}
+                        className="inline-flex items-center gap-1 rounded-lg bg-white/90 px-2 py-1 text-[11px] text-stone-700 ring-1 ring-claude-200/75"
+                      >
+                        <span className="font-mono text-[10px] font-semibold text-claude-600">
+                          {r.rubric_id || `R${idx + 1}`}
+                        </span>
+                        <span className="max-w-[180px] truncate">{r.criterion}</span>
+                        {r.weight && (
+                          <span className="text-[10px] font-semibold text-amber-700">{r.weight}</span>
+                        )}
+                      </span>
+                    ))}
+                    {rubricItems.length > 6 && (
+                      <span className="self-center text-[10.5px] text-stone-500">
+                        等共 {rubricItems.length} 项评分点
+                      </span>
+                    )}
+                  </div>
                 )}
               </div>
             )}

@@ -653,8 +653,35 @@ _PREFLIGHT_CLICHES: tuple[str, ...] = (
 )
 
 
-def run_export_preflight(markdown_text: str, target_format: str) -> list[str]:
-    """Run deterministic pre-delivery checks (placeholders, LaTeX refs, caption style, privacy, AI clichés)."""
+def _estimate_academic_word_count(markdown_text: str) -> int:
+    """Count Chinese characters + English/numeric tokens (excluding fenced code blocks & image URLs)."""
+    cleaned = re.sub(r"```.*?```", " ", markdown_text, flags=re.DOTALL)
+    cleaned = re.sub(r"!\[([^\]]*)\]\([^)]+\)", r"\1", cleaned)
+    cleaned = re.sub(r"\[([^\]]+)\]\([^)]+\)", r"\1", cleaned)
+    cjk_chars = len(re.findall(r"[\u4e00-\u9fff]", cleaned))
+    ascii_words = len(re.findall(r"[A-Za-z0-9]+(?:[-_'][A-Za-z0-9]+)*", cleaned))
+    return cjk_chars + ascii_words
+
+
+def _count_markdown_references(markdown_text: str) -> int:
+    """Estimate reference entries listed under a 参考文献 / References heading."""
+    m = re.search(r"(?:^|\n)#{1,3}\s*(?:\d+\s*[.、]?\s*)?(?:参考文献|References)\b(.*)$", markdown_text, re.IGNORECASE | re.DOTALL)
+    if not m:
+        return 0
+    tail = m.group(1)
+    next_h = re.search(r"\n#{1,2}\s+\S", tail)
+    if next_h:
+        tail = tail[: next_h.start()]
+    lines = [
+        ln.strip()
+        for ln in tail.splitlines()
+        if re.match(r"^(?:\[\d+\]|\d+[.、)\]]|[-*•])\s*\S", ln.strip())
+    ]
+    return len(lines)
+
+
+def run_export_preflight(markdown_text: str, target_format: str, state: Any | None = None) -> list[str]:
+    """Run deterministic pre-delivery checks (placeholders, LaTeX refs, caption style, privacy, AI clichés, Brief & Rubric contract)."""
     warnings: list[str] = []
 
     placeholders = re.findall(r"\[待(?:补充|填入|实测)[^\]]*\]", markdown_text)
@@ -680,6 +707,73 @@ def run_export_preflight(markdown_text: str, target_format: str) -> list[str]:
         if "\\begin{thebibliography}" in markdown_text and "\\bibliography{" in markdown_text:
             warnings.append("同时检测到 inline `thebibliography` 与 `\\bibliography{}`，请保留单一参考文献模式。")
 
+    # Hard Brief & Rubric Contract preflight checks when SessionState is supplied
+    if state is not None:
+        wc = _estimate_academic_word_count(markdown_text)
+        brief = getattr(state, "assignment_brief", None)
+        fc = getattr(brief, "format_constraints", None) if brief is not None else None
+        meta = getattr(state, "project_meta", None)
+
+        min_words = getattr(fc, "min_words", None) if fc is not None else None
+        max_words = getattr(fc, "max_words", None) if fc is not None else None
+        if min_words is None and meta is not None and getattr(meta, "target_word_count", None):
+            min_words = int(meta.target_word_count * 0.85)
+        if min_words and wc < min_words:
+            warnings.append(
+                f"字数未达标预警：当前正文字数约 {wc} 字，低于要求的最低 {min_words} 字（还差约 {min_words - wc} 字）。"
+            )
+        if max_words and wc > max_words:
+            warnings.append(
+                f"字数超限预警：当前正文字数约 {wc} 字，超出任务书上限 {max_words} 字（超出约 {wc - max_words} 字）。"
+            )
+
+        min_refs = getattr(fc, "min_references", None) if fc is not None else None
+        if min_refs:
+            ledger_refs = len(getattr(state, "verified_references", []) or [])
+            md_refs = _count_markdown_references(markdown_text)
+            actual_refs = max(ledger_refs, md_refs)
+            if actual_refs < min_refs:
+                warnings.append(
+                    f"参考文献篇数不足预警：任务书要求不少于 {min_refs} 篇参考文献，当前仅检测到 {actual_refs} 篇。"
+                )
+
+        rubrics = getattr(state, "rubric_items", []) or []
+        uncovered = [
+            r for r in rubrics if not getattr(r, "covered", False) and getattr(r, "coverage_status", "uncovered") != "covered"
+        ]
+        if uncovered:
+            sample = "、".join(
+                f"{getattr(r, 'rubric_id', '') or '#'}:{getattr(r, 'criterion', '')[:18]}" for r in uncovered[:3]
+            )
+            warnings.append(
+                f"采分点覆盖未闭环预警：共有 {len(uncovered)}/{len(rubrics)} 项课程采分点尚未确认覆盖（如 {sample}）。"
+            )
+
+        if fc is not None and getattr(fc, "required_sections", None):
+            headings_blob = "\n".join(
+                ln.strip() for ln in markdown_text.splitlines() if ln.lstrip().startswith("#")
+            ).lower()
+            missing_secs: list[str] = []
+            for req_sec in fc.required_sections:
+                tokens = [t.strip().lower() for t in re.split(r"[/／、\s]+", str(req_sec)) if len(t.strip()) >= 2]
+                if tokens and not any(tok in headings_blob or tok in markdown_text[:600].lower() for tok in tokens):
+                    missing_secs.append(str(req_sec))
+            if missing_secs:
+                warnings.append(f"必选结构缺失预警：未在章节标题中检测到任务书要求的模块（{', '.join(missing_secs[:4])}）。")
+
+        if brief is not None and getattr(brief, "deliverables", None):
+            extra_pending = [
+                d.name
+                for d in brief.deliverables
+                if getattr(d, "required", True)
+                and not getattr(d, "completed", False)
+                and getattr(d, "kind", "paper") != "paper"
+            ]
+            if extra_pending:
+                warnings.append(
+                    f"配套交付物提醒：除本主文档外，任务书还要求提交【{'、'.join(extra_pending[:4])}】，提交前请确认打包齐全。"
+                )
+
     return warnings
 
 
@@ -693,6 +787,7 @@ def export_document(
     template_path: str | None = None,
     citation_style: str = "gbt7714",
     overwrite_confirmed: bool = False,
+    state: Any | None = None,
 ) -> dict[str, Any]:
     out_path = _resolve_output_path(output_path, exports_dir)
     expected_ext = f".{target_format.lower()}"
@@ -719,7 +814,7 @@ def export_document(
         if r not in resource_roots:
             resource_roots.append(r)
 
-    preflight_warnings = run_export_preflight(md_text, target_format)
+    preflight_warnings = run_export_preflight(md_text, target_format, state=state)
     tpl = Path(template_path).resolve() if template_path else None
     pandoc_bin = shutil.which("pandoc")
 

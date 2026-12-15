@@ -43,8 +43,10 @@ from course_paper_writer.config import Settings
 from course_paper_writer.server.broker import ApprovalRegistry
 from course_paper_writer.state import (
     PRIMARY_SCENARIOS,
+    AssignmentBrief,
     CitationStyle,
     DisciplineType,
+    RubricItem,
     ScenarioType,
     SQLiteSessionStore,
 )
@@ -220,6 +222,19 @@ class TextbookImportBody(BaseModel):
     formatted_citation: str = Field(default="", max_length=600)
 
 
+class BriefParseBody(BaseModel):
+    file_paths: list[str] = Field(default_factory=list)
+    raw_text: str = Field(default="", max_length=30_000)
+    apply_to_state: bool = True
+    overwrite_meta: bool = False
+
+
+class BriefUpdateBody(BaseModel):
+    assignment_brief: dict[str, Any] | None = None
+    rubric_items: list[dict[str, Any]] | None = None
+    confirmed_by_user: bool | None = None
+
+
 def _sse_pack(event: str, data: dict[str, Any]) -> str:
     return f"event: {event}\ndata: {json.dumps(data, ensure_ascii=False)}\n\n"
 
@@ -359,7 +374,7 @@ def create_app(
             raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="账号不存在或已失效。")
         return user
 
-    app = FastAPI(title="Course Paper Writer API", version="0.4.9")
+    app = FastAPI(title="Course Paper Writer API", version="0.4.10")
     app.add_middleware(
         CORSMiddleware,
         allow_origins=list(cfg.cors_origins),
@@ -963,6 +978,91 @@ def create_app(
         if state is None:
             raise HTTPException(status_code=404, detail="会话不存在或无权访问。")
         state.project_meta.title = cleaned
+        session_store.save_state(state, user_id=user.user_id)
+        return {"ok": True, "state": state.model_dump()}
+
+    @app.post("/api/sessions/{session_id}/brief/parse")
+    async def parse_session_brief(
+        session_id: str,
+        body: BriefParseBody,
+        user: UserRecord = Depends(get_current_user),
+    ) -> dict[str, Any]:
+        from course_paper_writer.tools.brief_parser import apply_parsed_brief_to_state, parse_assignment_brief
+
+        state = session_store.load_state(session_id, user_id=user.user_id)
+        if state is None:
+            raise HTTPException(status_code=404, detail="会话不存在或无权访问。")
+        effective_cfg, _ = resolve_user_cfg(user)
+        allowed_roots = [
+            cfg.uploads_dir / session_id,
+            cfg.sandbox_dir / session_id,
+            cfg.exports_dir / session_id,
+        ]
+        res = await parse_assignment_brief(
+            file_paths=body.file_paths,
+            raw_text=body.raw_text,
+            allowed_roots=allowed_roots,
+            settings=effective_cfg,
+        )
+        if res.get("ok") and body.apply_to_state:
+            apply_parsed_brief_to_state(state, res, overwrite_meta=body.overwrite_meta)
+            session_store.save_state(state, user_id=user.user_id)
+        return {
+            **res,
+            "state": state.model_dump(),
+        }
+
+    @app.put("/api/sessions/{session_id}/brief")
+    async def update_session_brief(
+        session_id: str,
+        body: BriefUpdateBody,
+        user: UserRecord = Depends(get_current_user),
+    ) -> dict[str, Any]:
+        state = session_store.load_state(session_id, user_id=user.user_id)
+        if state is None:
+            raise HTTPException(status_code=404, detail="会话不存在或无权访问。")
+
+        try:
+            if body.assignment_brief is not None:
+                base_brief = state.assignment_brief.model_dump() if state.assignment_brief else {}
+                for k, v in body.assignment_brief.items():
+                    if v is None:
+                        continue
+                    if k == "format_constraints" and isinstance(v, dict):
+                        fc_base = dict(base_brief.get("format_constraints") or {})
+                        fc_base.update(v)
+                        base_brief["format_constraints"] = fc_base
+                    else:
+                        base_brief[k] = v
+                state.assignment_brief = AssignmentBrief.model_validate(base_brief)
+                fc = state.assignment_brief.format_constraints
+                if (fc.min_words or fc.max_words) and state.project_meta.target_word_count is None:
+                    wc_val = fc.min_words or fc.max_words
+                    if wc_val and wc_val >= 100:
+                        state.project_meta.target_word_count = wc_val
+
+            if body.confirmed_by_user is not None:
+                if state.assignment_brief is None:
+                    state.assignment_brief = AssignmentBrief(confirmed_by_user=body.confirmed_by_user)
+                else:
+                    state.assignment_brief.confirmed_by_user = body.confirmed_by_user
+
+            if body.rubric_items is not None:
+                validated_rubrics: list[RubricItem] = []
+                for idx, item in enumerate(body.rubric_items, start=1):
+                    crit = str(item.get("criterion") or "").strip()
+                    if not crit:
+                        continue
+                    row = dict(item)
+                    if not str(row.get("rubric_id") or "").strip():
+                        row["rubric_id"] = f"R{idx}"
+                    validated_rubrics.append(RubricItem.model_validate(row))
+                state.rubric_items = validated_rubrics
+
+            state.sync_rubric_outline_links()
+        except Exception as exc:
+            raise HTTPException(status_code=422, detail=f"作业要求参数格式错误：{exc}") from exc
+
         session_store.save_state(state, user_id=user.user_id)
         return {"ok": True, "state": state.model_dump()}
 

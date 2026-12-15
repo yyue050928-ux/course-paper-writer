@@ -10,7 +10,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Iterator, Literal
 
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, model_validator
 
 ScenarioType = Literal["term_paper", "lab_report", "course_design", "polish_and_defense"]
 DisciplineType = Literal[
@@ -48,6 +48,8 @@ CitationStyle = Literal["gbt7714", "apa", "ieee"]
 VerificationStatus = Literal["unverified", "verified", "check_suggested", "needs_fix", "unverifiable"]
 AuditGateId = Literal["logic", "evidence_refs", "narrative_deai", "format_consistency"]
 AuditGateStatus = Literal["pending", "passed", "warning", "failed"]
+RubricCoverageStatus = Literal["uncovered", "planned", "partial", "covered"]
+DeliverableKind = Literal["paper", "code", "slides", "dataset", "appendix", "other"]
 
 PRIMARY_SCENARIOS: frozenset[str] = frozenset(
     {"term_paper", "lab_report", "course_design", "polish_and_defense"}
@@ -129,10 +131,52 @@ class TerminologyEntry(BaseModel):
     variants_avoided: str = ""
 
 
+class DeliverableItem(BaseModel):
+    name: str
+    kind: DeliverableKind = "paper"
+    required: bool = True
+    completed: bool = False
+
+
+class FormatConstraints(BaseModel):
+    min_words: int | None = None
+    max_words: int | None = None
+    min_references: int | None = None
+    required_sections: list[str] = Field(default_factory=list)
+    font_and_layout_notes: str = ""
+    template_file: str = ""
+
+
+class AssignmentBrief(BaseModel):
+    source_files: list[str] = Field(default_factory=list)
+    raw_excerpt: str = ""
+    task_summary: str = ""
+    deadline: str = ""
+    deliverables: list[DeliverableItem] = Field(default_factory=list)
+    format_constraints: FormatConstraints = Field(default_factory=FormatConstraints)
+    prohibitions: list[str] = Field(default_factory=list)
+    confirmed_by_user: bool = False
+
+
 class RubricItem(BaseModel):
+    rubric_id: str = ""
     criterion: str
     weight: str = ""
+    evidence_requirement: str = ""
+    mapped_sections: list[str] = Field(default_factory=list)
+    coverage_status: RubricCoverageStatus = "uncovered"
     covered: bool = False
+    evidence_pointer: str = ""
+
+    @model_validator(mode="after")
+    def _sync_coverage_flags(self) -> "RubricItem":
+        if self.coverage_status == "covered":
+            self.covered = True
+        elif self.coverage_status in ("planned", "partial"):
+            self.covered = False
+        elif self.coverage_status == "uncovered" and self.covered:
+            self.coverage_status = "covered"
+        return self
 
 
 class OutlineSection(BaseModel):
@@ -141,6 +185,7 @@ class OutlineSection(BaseModel):
     target_words: int | None = None
     status: Literal["pending", "in_progress", "completed", "revised"] = "pending"
     summary: str = ""
+    rubric_ids: list[str] = Field(default_factory=list)
 
 
 class SymbolEntry(BaseModel):
@@ -188,8 +233,11 @@ class SessionState(BaseModel):
     session_id: str = Field(default_factory=lambda: uuid.uuid4().hex[:12])
     scenario: ScenarioType | None = None
     loaded_skills: list[SkillName] = Field(default_factory=list)
+    pinned_skill: SkillName | None = None
     stage: StageType = "intake"
+    profiled_datasets: list[str] = Field(default_factory=list)
     project_meta: ProjectMeta = Field(default_factory=ProjectMeta)
+    assignment_brief: AssignmentBrief | None = None
     rubric_items: list[RubricItem] = Field(default_factory=list)
     outline_sections: list[OutlineSection] = Field(default_factory=list)
     symbol_table: list[SymbolEntry] = Field(default_factory=list)
@@ -200,12 +248,67 @@ class SessionState(BaseModel):
     audit_gates: list[AuditGate] = Field(default_factory=list)
     cli_threads: dict[str, str] = Field(default_factory=dict)
 
+    @model_validator(mode="after")
+    def _normalize_ledger_links(self) -> "SessionState":
+        self.sync_rubric_outline_links()
+        return self
+
+    def sync_rubric_outline_links(self) -> None:
+        """Assign stable R1..Rn IDs and keep RubricItem.mapped_sections <-> OutlineSection.rubric_ids aligned."""
+        used_ids = {r.rubric_id.strip() for r in self.rubric_items if r.rubric_id.strip()}
+        next_idx = 1
+        for item in self.rubric_items:
+            if not item.rubric_id.strip():
+                while f"R{next_idx}" in used_ids:
+                    next_idx += 1
+                item.rubric_id = f"R{next_idx}"
+                used_ids.add(item.rubric_id)
+                next_idx += 1
+
+        rubric_by_id = {r.rubric_id: r for r in self.rubric_items}
+        section_by_id = {s.section_id: s for s in self.outline_sections}
+
+        for sec in self.outline_sections:
+            dedup_rids: list[str] = []
+            for rid in sec.rubric_ids:
+                clean_rid = str(rid).strip()
+                if clean_rid and clean_rid not in dedup_rids:
+                    dedup_rids.append(clean_rid)
+                if clean_rid in rubric_by_id:
+                    r_item = rubric_by_id[clean_rid]
+                    if sec.section_id not in r_item.mapped_sections:
+                        r_item.mapped_sections.append(sec.section_id)
+            sec.rubric_ids = dedup_rids
+
+        for r_item in self.rubric_items:
+            dedup_secs: list[str] = []
+            for sid in r_item.mapped_sections:
+                clean_sid = str(sid).strip()
+                if clean_sid and clean_sid not in dedup_secs:
+                    dedup_secs.append(clean_sid)
+                if clean_sid in section_by_id:
+                    sec = section_by_id[clean_sid]
+                    if r_item.rubric_id not in sec.rubric_ids:
+                        sec.rubric_ids.append(r_item.rubric_id)
+            r_item.mapped_sections = dedup_secs
+            if r_item.mapped_sections and r_item.coverage_status == "uncovered" and not r_item.covered:
+                r_item.coverage_status = "planned"
+
     def mark_skill_loaded(self, skill_name: SkillName) -> None:
         if skill_name in PRIMARY_SCENARIOS:
             if self.scenario is None or skill_name != "polish_and_defense":
                 self.scenario = skill_name  # type: ignore[assignment]
         if skill_name not in self.loaded_skills:
             self.loaded_skills.append(skill_name)
+
+    def mark_dataset_profiled(self, file_path: str) -> None:
+        cleaned = str(file_path or "").strip().replace("\\", "/")
+        if not cleaned:
+            return
+        basename = Path(cleaned).name
+        for token in (basename, cleaned):
+            if token and token not in self.profiled_datasets:
+                self.profiled_datasets.append(token)
 
     def add_reference(
         self,
@@ -249,7 +352,10 @@ class SessionState(BaseModel):
     def apply_patch(self, patch: dict[str, Any]) -> None:
         """Apply partial structured updates from update_session_state tool."""
         if "stage" in patch and patch["stage"]:
-            self.stage = patch["stage"]
+            next_stage = patch["stage"]
+            if next_stage != self.stage:
+                self.pinned_skill = None
+            self.stage = next_stage
         if "scenario" in patch and patch["scenario"]:
             self.scenario = patch["scenario"]
 
@@ -258,11 +364,48 @@ class SessionState(BaseModel):
             merged.update({k: v for k, v in patch["project_meta"].items() if v is not None})
             self.project_meta = ProjectMeta.model_validate(merged)
 
+        if "assignment_brief" in patch:
+            raw_brief = patch["assignment_brief"]
+            if raw_brief is None:
+                self.assignment_brief = None
+            elif isinstance(raw_brief, dict):
+                base_brief = self.assignment_brief.model_dump() if self.assignment_brief else {}
+                for k, v in raw_brief.items():
+                    if v is None:
+                        continue
+                    if k == "format_constraints" and isinstance(v, dict):
+                        fc_base = dict(base_brief.get("format_constraints") or {})
+                        fc_base.update({fk: fv for fk, fv in v.items() if fv is not None})
+                        base_brief["format_constraints"] = fc_base
+                    else:
+                        base_brief[k] = v
+                self.assignment_brief = AssignmentBrief.model_validate(base_brief)
+            elif isinstance(raw_brief, AssignmentBrief):
+                self.assignment_brief = raw_brief
+
         if isinstance(patch.get("rubric_items"), list):
-            normalized_rubrics: list[RubricItem] = []
+            self.sync_rubric_outline_links()
+            existing_by_id = {r.rubric_id: r for r in self.rubric_items if r.rubric_id}
+            existing_by_crit = {r.criterion.strip(): r for r in self.rubric_items if r.criterion.strip()}
+            ordered_items = list(self.rubric_items)
+
+            def _upsert_rubric(new_item: RubricItem) -> None:
+                for idx, cur in enumerate(ordered_items):
+                    if (new_item.rubric_id and cur.rubric_id == new_item.rubric_id) or (
+                        cur.criterion.strip() == new_item.criterion.strip()
+                    ):
+                        ordered_items[idx] = new_item
+                        return
+                ordered_items.append(new_item)
+
             for x in patch["rubric_items"]:
                 if isinstance(x, str) and x.strip():
-                    normalized_rubrics.append(RubricItem(criterion=x.strip()))
+                    crit = x.strip()
+                    base = existing_by_crit.get(crit)
+                    if base is not None:
+                        _upsert_rubric(base)
+                    else:
+                        _upsert_rubric(RubricItem(criterion=crit))
                 elif isinstance(x, dict):
                     item_dict = dict(x)
                     if "criterion" not in item_dict:
@@ -270,17 +413,39 @@ class SessionState(BaseModel):
                             if isinstance(item_dict.get(alias), str) and item_dict[alias].strip():
                                 item_dict["criterion"] = item_dict[alias].strip()
                                 break
-                    normalized_rubrics.append(RubricItem.model_validate(item_dict))
+                    rid = str(item_dict.get("rubric_id") or "").strip()
+                    crit = str(item_dict.get("criterion") or "").strip()
+                    base = existing_by_id.get(rid) if rid else None
+                    if base is None and crit:
+                        base = existing_by_crit.get(crit)
+                    merged_item = base.model_dump() if base is not None else {}
+                    if "covered" in item_dict and "coverage_status" not in item_dict:
+                        if bool(item_dict["covered"]):
+                            item_dict["coverage_status"] = "covered"
+                        elif merged_item.get("coverage_status") == "covered":
+                            item_dict["coverage_status"] = "uncovered"
+                    elif "coverage_status" in item_dict and "covered" not in item_dict:
+                        item_dict["covered"] = item_dict["coverage_status"] == "covered"
+                    merged_item.update({k: v for k, v in item_dict.items() if v is not None})
+                    _upsert_rubric(RubricItem.model_validate(merged_item))
                 else:
-                    normalized_rubrics.append(RubricItem.model_validate(x))
-            self.rubric_items = normalized_rubrics
+                    _upsert_rubric(RubricItem.model_validate(x))
+            self.rubric_items = ordered_items
 
         if isinstance(patch.get("outline_sections"), list):
             by_id = {s.section_id: s for s in self.outline_sections}
             for item in patch["outline_sections"]:
-                sec = OutlineSection.model_validate(item)
+                if isinstance(item, dict):
+                    sid = str(item.get("section_id") or "").strip()
+                    base_sec = by_id[sid].model_dump() if sid in by_id else {}
+                    base_sec.update({k: v for k, v in item.items() if v is not None})
+                    sec = OutlineSection.model_validate(base_sec)
+                else:
+                    sec = OutlineSection.model_validate(item)
                 by_id[sec.section_id] = sec
             self.outline_sections = list(by_id.values())
+
+        self.sync_rubric_outline_links()
 
         if isinstance(patch.get("symbol_table"), list):
             by_sym = {s.symbol: s for s in self.symbol_table}

@@ -1,8 +1,10 @@
 import type {
   ApprovalMode,
   ArtifactItem,
+  AssignmentBrief,
   AuthUser,
   AvailableModelsResponse,
+  BriefParseResponse,
   CitationStyleType,
   CLIQuotaResponse,
   CLIStatusResponse,
@@ -10,6 +12,7 @@ import type {
   HealthInfo,
   LLMProviderType,
   ModelSettingsInfo,
+  RubricItem,
   SaveModelSettingsPayload,
   ScenarioType,
   SessionListItem,
@@ -174,6 +177,33 @@ export const api = {
     apiFetch<{ ok: boolean; state: SessionState }>(`/api/sessions/${sessionId}/title`, {
       method: "PATCH",
       body: JSON.stringify({ title }),
+    }),
+
+  parseBrief: (
+    sessionId: string,
+    payload: {
+      file_paths?: string[];
+      raw_text?: string;
+      apply_to_state?: boolean;
+      overwrite_meta?: boolean;
+    }
+  ) =>
+    apiFetch<BriefParseResponse>(`/api/sessions/${sessionId}/brief/parse`, {
+      method: "POST",
+      body: JSON.stringify(payload),
+    }),
+
+  updateBrief: (
+    sessionId: string,
+    payload: {
+      assignment_brief?: Partial<AssignmentBrief> | null;
+      rubric_items?: RubricItem[];
+      confirmed_by_user?: boolean;
+    }
+  ) =>
+    apiFetch<{ ok: boolean; state: SessionState }>(`/api/sessions/${sessionId}/brief`, {
+      method: "PUT",
+      body: JSON.stringify(payload),
     }),
 
   uploadFile: (sessionId: string, file: File) => {

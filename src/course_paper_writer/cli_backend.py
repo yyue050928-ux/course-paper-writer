@@ -52,6 +52,7 @@ _CLI_TURN_LOCK = asyncio.Lock()
 _READ_ONLY_MCP_TOOLS: tuple[str, ...] = (
     "load_skill",
     "update_session_state",
+    "parse_assignment_brief",
     "file_parser",
     "academic_search",
     "textbook_search",
@@ -1347,7 +1348,7 @@ def build_cli_turn_prompt(
             cli_addendum = (
                 "# Local Official CLI Mode Instructions（桌面端官方豆包 CLI 协作约定）\n"
                 f"- 当前会话工作区为独立隔离目录；所有课程领域专属工具已通过工作区脚本 `{bridge_cmd}` 桥接（详细用法见本目录 `AGENTS.md`）："
-                "`load_skill`、`update_session_state`、`file_parser`、`academic_search`、`textbook_search`、`verify_references`、"
+                "`load_skill`、`update_session_state`、`parse_assignment_brief`、`file_parser`、`academic_search`、`textbook_search`、`verify_references`、"
                 "`profile_dataset`、`web_search`、`python_sandbox`、`document_exporter`、`export_defense_pptx`。\n"
                 f"- **优先通过 `{bridge_cmd} --call-tool <工具名> --args-file <json文件>`（或 `--args-json`）调用上述工具**"
                 "同步全局一致性账本（`update_session_state`）、加载专项写作规范（`load_skill`）、"
@@ -1361,7 +1362,7 @@ def build_cli_turn_prompt(
             cli_addendum = (
                 "# Local Official CLI Mode Instructions（桌面端官方 CLI 协作约定）\n"
                 f"- 当前会话工作区为独立隔离目录；所有课程领域专属工具已通过 `{MCP_SERVER_NAME}` MCP 服务器挂载："
-                "`load_skill`、`update_session_state`、`file_parser`、`academic_search`、`textbook_search`、`verify_references`、"
+                "`load_skill`、`update_session_state`、`parse_assignment_brief`、`file_parser`、`academic_search`、`textbook_search`、`verify_references`、"
                 "`profile_dataset`、`web_search`、`python_sandbox`、`document_exporter`、`export_defense_pptx`。\n"
                 "- **优先调用上述 MCP 工具**同步全局一致性账本（`update_session_state`）、加载专项写作规范（`load_skill`）、"
                 "检索并核验真实文献（`academic_search` / `verify_references`）、剖析数据与导出 Word/LaTeX/PPTX"
@@ -1386,6 +1387,12 @@ def build_cli_turn_prompt(
         update_hint,
         state.render_for_prompt(),
     ]
+    active_skills, folded_skills = prompts.resolve_stage_skills(state)
+    if active_skills or folded_skills:
+        scope_line = f"阶段技能作用域（stage={state.stage}）：当前展开 [{', '.join(active_skills) or '无'}]"
+        if folded_skills:
+            scope_line += f"；已自动折叠非本阶段长文 [{', '.join(folded_skills)}]（核心红线仍生效，如需重温完整细则可调 load_skill）"
+        parts.append(scope_line)
     if uploaded_files:
         parts.append("当前已上传文件：" + ", ".join(uploaded_files))
     elif state.stage == "intake":
@@ -1652,8 +1659,8 @@ def prepare_doubao_workspace(
         "    \"discipline_confirmed\": true, \"title\": \"论文题目\", \"target_word_count\": 3000,\n"
         "    \"citation_style\": \"gbt7714|apa|ieee\", \"output_format\": \"docx|latex|markdown\", \"language\": \"zh-CN\"\n"
         "  },\n"
-        "  \"rubric_items\": [{\"criterion\": \"评分点描述\", \"weight\": \"20%\", \"covered\": false}],\n"
-        "  \"outline_sections\": [{\"section_id\": \"sec1\", \"title\": \"1 引言\", \"target_words\": 500, \"status\": \"pending|in_progress|completed|revised\", \"summary\": \"两句摘要\"}],\n"
+        "  \"rubric_items\": [{\"rubric_id\": \"R1\", \"criterion\": \"评分点描述\", \"weight\": \"20%\", \"coverage_status\": \"uncovered|planned|partial|covered\", \"covered\": false, \"evidence_pointer\": \"第3.2节表2\"}],\n"
+        "  \"outline_sections\": [{\"section_id\": \"sec1\", \"title\": \"1 引言\", \"target_words\": 500, \"status\": \"pending|in_progress|completed|revised\", \"summary\": \"两句摘要\", \"rubric_ids\": [\"R1\"]}],\n"
         "  \"symbol_table\": [{\"symbol\": \"v_i\", \"meaning\": \"虚拟运行时间\", \"unit\": \"ns\"}],\n"
         "  \"terminology_ledger\": [{\"canonical\": \"完全公平调度器（CFS）\", \"first_use_definition\": \"Linux内核加权公平调度机制\", \"variants_avoided\": \"完全公平算法\"}],\n"
         "  \"figure_table_registry\": [{\"kind\": \"figure|table|equation\", \"number\": \"图 1\", \"caption\": \"标题\", \"section_id\": \"sec2\"}],\n"
@@ -1661,6 +1668,7 @@ def prepare_doubao_workspace(
         "  \"audit_gates\": [{\"gate_id\": \"logic|evidence_refs|narrative_deai|format_consistency\", \"status\": \"pending|passed|warning|failed\", \"notes\": \"核查说明\"}]\n"
         "}\n"
         "```\n"
+        "2b. `parse_assignment_brief`：`{\"file_paths\": [\"任务书.pdf\", \"要求截图.png\"], \"raw_text\": \"可选粘贴文本\", \"apply_to_state\": true}`（一键从任务书文档/截图中提取字数、文献下限、交付物与采分点）\n"
         "3. `file_parser`：`{\"file_path\": \"文件名\", \"mode\": \"outline|full|page_range|table_extract\", \"start_page\": 1, \"end_page\": 5}`\n"
         "4. `academic_search`：`{\"query\": \"英文或中文检索词\", \"sources\": [\"openalex\", \"crossref\", \"semantic_scholar\", \"arxiv\"], \"year_from\": 2018, \"limit\": 8}`\n"
         "4b. `textbook_search`：`{\"title\": \"教材书名\", \"publisher\": \"出版社\", \"author\": \"可选作者\", \"limit\": 6, \"save_top_match\": true}`（根据学生提供的教材书名+出版社在线查找电子书籍并自动导入教材档案）\n"

@@ -12,6 +12,7 @@ DecisionKind = Literal["approve", "approve_session", "reject"]
 READ_ONLY_TOOLS: frozenset[str] = frozenset(
     {
         "load_skill",
+        "parse_assignment_brief",
         "file_parser",
         "profile_dataset",
         "update_session_state",

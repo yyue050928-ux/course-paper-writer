@@ -426,6 +426,7 @@ def run_mcp_bridge(argv: Sequence[str] | None = None) -> int:
                 {
                     "load_skill",
                     "update_session_state",
+                    "parse_assignment_brief",
                     "file_parser",
                     "academic_search",
                     "textbook_search",

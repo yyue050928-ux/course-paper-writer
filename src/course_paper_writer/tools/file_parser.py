@@ -8,6 +8,7 @@ from pathlib import Path
 from typing import Any
 
 MAX_CHARS = 18_000
+IMAGE_EXTENSIONS: frozenset[str] = frozenset({".png", ".jpg", ".jpeg", ".webp", ".bmp"})
 
 
 def _truncate(text: str, limit: int = MAX_CHARS) -> tuple[str, bool]:
@@ -66,6 +67,15 @@ def _parse_pdf(path: Path, mode: str, start_page: int | None, end_page: int | No
     doc = fitz.open(path)
     total_pages = len(doc)
     try:
+        sample_pages = min(total_pages, 5)
+        sampled_chars = sum(len(re.sub(r"\s+", "", doc[i].get_text("text"))) for i in range(sample_pages))
+        low_text_density = total_pages > 0 and (sampled_chars / max(sample_pages, 1)) < 25
+        scan_warning = (
+            "该 PDF 提取到的可复制文字极少，疑似扫描版或纯图片 PDF。若为课程任务书/评分标准，请调用 `parse_assignment_brief` 进行视觉/OCR 结构化提取。"
+            if low_text_density
+            else ""
+        )
+
         if mode == "outline":
             toc = doc.get_toc()
             toc_lines = [f"{'  ' * max(lvl - 1, 0)}- {title} (p.{pg})" for lvl, title, pg in toc[:120]]
@@ -73,25 +83,41 @@ def _parse_pdf(path: Path, mode: str, start_page: int | None, end_page: int | No
             preview = "\n\n".join(f"--- Page {i + 1} ---\n{doc[i].get_text('text').strip()}" for i in range(preview_pages))
             content = (
                 f"PDF 总页数：{total_pages}\n"
+                + (f"⚠️ 提示：{scan_warning}\n" if scan_warning else "")
                 + ("目录结构：\n" + "\n".join(toc_lines) if toc_lines else "目录结构：（PDF 未内嵌书签目录，以下附前 2 页文本预览）")
                 + "\n\n"
                 + preview
             )
             text, truncated = _truncate(content)
-            return {"ok": True, "format": "pdf", "total_pages": total_pages, "truncated": truncated, "content": text}
+            out: dict[str, Any] = {
+                "ok": True,
+                "format": "pdf",
+                "total_pages": total_pages,
+                "low_text_density": low_text_density,
+                "truncated": truncated,
+                "content": text,
+            }
+            if scan_warning:
+                out["warning"] = scan_warning
+            return out
 
         s = max(1, start_page or 1)
         e = min(total_pages, end_page or (total_pages if mode == "full" else min(s + 9, total_pages)))
         chunks = [f"--- Page {p} ---\n{doc[p - 1].get_text('text').strip()}" for p in range(s, e + 1)]
-        text, truncated = _truncate("\n\n".join(chunks))
-        return {
+        raw_body = ("\"⚠️ 提示：\" + scan_warning + \"\\n\\n\"" if False else (f"⚠️ 提示：{scan_warning}\n\n" if scan_warning else "")) + "\n\n".join(chunks)
+        text, truncated = _truncate(raw_body)
+        out = {
             "ok": True,
             "format": "pdf",
             "total_pages": total_pages,
             "page_range": [s, e],
+            "low_text_density": low_text_density,
             "truncated": truncated,
             "content": text,
         }
+        if scan_warning:
+            out["warning"] = scan_warning
+        return out
     finally:
         doc.close()
 
@@ -239,6 +265,50 @@ def _parse_text_or_code(path: Path, mode: str, start_page: int | None, end_page:
     return {"ok": True, "format": path.suffix.lstrip(".") or "text", "total_lines": total_lines, "truncated": truncated, "content": text}
 
 
+def _probe_image_dimensions(raw: bytes) -> tuple[int | None, int | None]:
+    if len(raw) >= 24 and raw[:8] == b"\x89PNG\r\n\x1a\n":
+        return int.from_bytes(raw[16:20], "big"), int.from_bytes(raw[20:24], "big")
+    if len(raw) >= 4 and raw[:2] == b"\xff\xd8":
+        i = 2
+        while i + 9 < len(raw):
+            if raw[i] != 0xFF:
+                i += 1
+                continue
+            marker = raw[i + 1]
+            if marker in (0xC0, 0xC1, 0xC2):
+                h = int.from_bytes(raw[i + 5 : i + 7], "big")
+                w = int.from_bytes(raw[i + 7 : i + 9], "big")
+                return w, h
+            if marker in (0xD8, 0xD9):
+                i += 2
+                continue
+            seg_len = int.from_bytes(raw[i + 2 : i + 4], "big")
+            if seg_len < 2:
+                break
+            i += 2 + seg_len
+    return None, None
+
+
+def _parse_image(path: Path) -> dict[str, Any]:
+    raw = path.read_bytes()
+    w, h = _probe_image_dimensions(raw)
+    dim_str = f"{w}×{h} px" if (w and h) else "未知尺寸"
+    size_kb = round(len(raw) / 1024.0, 1)
+    note = (
+        f"图片文件：{path.name}（格式：{path.suffix.lstrip('.').upper()}，尺寸：{dim_str}，大小：{size_kb} KB）。\n"
+        "若该图片为课程任务书、作业通知或评分标准截图，请调用 `parse_assignment_brief(file_paths=[...])` 提取结构化要求与采分点。"
+    )
+    return {
+        "ok": True,
+        "format": "image",
+        "width": w,
+        "height": h,
+        "size_bytes": len(raw),
+        "truncated": False,
+        "content": note,
+    }
+
+
 def parse_file(
     *,
     file_path: str,
@@ -254,7 +324,9 @@ def parse_file(
         return {"ok": False, "error": str(exc)}
 
     ext = resolved.suffix.lower()
-    if ext == ".pdf":
+    if ext in IMAGE_EXTENSIONS:
+        res = _parse_image(resolved)
+    elif ext == ".pdf":
         res = _parse_pdf(resolved, mode, start_page, end_page)
     elif ext == ".pptx":
         res = _parse_pptx(resolved, mode, start_page, end_page)

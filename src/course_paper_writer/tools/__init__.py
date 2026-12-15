@@ -8,9 +8,10 @@ from pathlib import Path
 from typing import Any
 
 from course_paper_writer.config import Settings
-from course_paper_writer.prompts import PromptManager
-from course_paper_writer.state import SessionState, SQLiteSessionStore
+from course_paper_writer.prompts import STAGE_ACTIVE_SPECIALIST_SKILLS, PromptManager
+from course_paper_writer.state import PRIMARY_SCENARIOS, SessionState, SQLiteSessionStore
 from course_paper_writer.tools.academic_search import search_academic_literature
+from course_paper_writer.tools.brief_parser import apply_parsed_brief_to_state, parse_assignment_brief
 from course_paper_writer.tools.data_profiler import profile_dataset
 from course_paper_writer.tools.exporter import export_document
 from course_paper_writer.tools.file_parser import parse_file
@@ -19,6 +20,9 @@ from course_paper_writer.tools.python_sandbox import run_python_sandbox
 from course_paper_writer.tools.ref_verifier import verify_references_batch
 from course_paper_writer.tools.textbook_search import import_textbook_to_session, search_online_textbooks
 from course_paper_writer.tools.web_search import search_web
+
+
+_TABULAR_EXTENSIONS = {".csv", ".tsv", ".xlsx", ".xls"}
 
 
 class ToolRegistry:
@@ -65,6 +69,55 @@ class ToolRegistry:
             self.settings.project_root,
         ]
 
+    def _find_unprofiled_tabular_files(self, state: SessionState, input_files: Any = None) -> list[str]:
+        """Detect session or sandbox tabular datasets that have not yet been profiled via profile_dataset."""
+        profiled = {item.strip().lower() for item in state.profiled_datasets if item.strip()}
+        candidates: list[str] = []
+
+        if isinstance(input_files, list):
+            for raw in input_files:
+                raw_str = str(raw or "").strip()
+                if not raw_str:
+                    continue
+                p = Path(raw_str)
+                if p.suffix.lower() in _TABULAR_EXTENSIONS:
+                    candidates.append(p.name)
+
+        session_upload = self.settings.uploads_dir / state.session_id
+        if session_upload.is_dir():
+            for p in sorted(session_upload.iterdir()):
+                if p.is_file() and p.suffix.lower() in _TABULAR_EXTENSIONS:
+                    candidates.append(p.name)
+
+        unprofiled: list[str] = []
+        for name in candidates:
+            low = name.lower()
+            if low not in profiled and name not in unprofiled:
+                unprofiled.append(name)
+        return unprofiled
+
+    @staticmethod
+    def _check_early_export_gate(state: SessionState, args: dict[str, Any]) -> dict[str, Any] | None:
+        """Block premature final exports while still in intake with an active brief/rubric but zero outline."""
+        if bool(args.get("bypass_stage_gate", False)):
+            return None
+        if (
+            state.stage == "intake"
+            and not state.outline_sections
+            and state.scenario != "polish_and_defense"
+            and (state.assignment_brief is not None or bool(state.rubric_items))
+        ):
+            return {
+                "ok": False,
+                "stage_blocked": True,
+                "stage": state.stage,
+                "error": (
+                    "阶段门禁拦截：当前仍处于立项采集阶段（intake）且尚未确认章节大纲（outline_sections），"
+                    "不能跳过大纲与正文撰写直接导出成品。请先与学生确认学科大类与章节大纲，推进至 drafting/auditing 阶段后再导出。"
+                ),
+            }
+        return None
+
     def preview_export_target(
         self, args: dict[str, Any], session_id: str, tool_name: str = "document_exporter"
     ) -> Path:
@@ -102,24 +155,40 @@ class ToolRegistry:
                     }
                 if reference:
                     canonical_ref, ref_text = self.prompts.load_skill_reference(skill_name, reference)
-                    if skill_name not in state.loaded_skills:
-                        state.mark_skill_loaded(skill_name)
-                        self.store.save_state(state)
-                    return {
+                    state.mark_skill_loaded(skill_name)
+                    pinned_now = False
+                    if (
+                        skill_name not in PRIMARY_SCENARIOS
+                        and skill_name not in STAGE_ACTIVE_SPECIALIST_SKILLS.get(state.stage, frozenset())
+                    ):
+                        state.pinned_skill = skill_name
+                        pinned_now = True
+                    self.store.save_state(state)
+                    ref_res: dict[str, Any] = {
                         "ok": True,
                         "skill_name": skill_name,
                         "reference": canonical_ref,
                         "loaded_skills": state.loaded_skills,
                         "instructions": ref_text,
                     }
+                    if pinned_now:
+                        ref_res["pinned_for_current_stage"] = True
+                    return ref_res
                 skill_text = self.prompts.load_skill_prompt(skill_name)
                 refs = self.prompts.list_skill_references(skill_name)
                 sources = list(self.prompts.get_source_skills(skill_name))
             except (ValueError, FileNotFoundError) as exc:
                 return {"ok": False, "error": str(exc)}
             state.mark_skill_loaded(skill_name)
+            pinned_now = False
+            if (
+                skill_name not in PRIMARY_SCENARIOS
+                and skill_name not in STAGE_ACTIVE_SPECIALIST_SKILLS.get(state.stage, frozenset())
+            ):
+                state.pinned_skill = skill_name
+                pinned_now = True
             self.store.save_state(state)
-            return {
+            load_res: dict[str, Any] = {
                 "ok": True,
                 "skill_name": skill_name,
                 "source_skills": sources,
@@ -133,6 +202,9 @@ class ToolRegistry:
                     + "\", reference=\"<available_references中的相对路径>\")` 完整读取原文并严格执行，严禁凭印象精简或跳过。"
                 ),
             }
+            if pinned_now:
+                load_res["pinned_for_current_stage"] = True
+            return load_res
 
         if name == "update_session_state":
             try:
@@ -140,6 +212,7 @@ class ToolRegistry:
             except Exception as exc:
                 return {"ok": False, "error": f"状态更新参数校验失败：{exc}"}
             self.store.save_state(state)
+            active_skills, folded_skills = self.prompts.resolve_stage_skills(state)
             res_payload: dict[str, Any] = {
                 "ok": True,
                 "stage": state.stage,
@@ -147,23 +220,106 @@ class ToolRegistry:
                     "discipline": state.project_meta.discipline,
                     "discipline_confirmed": state.project_meta.discipline_confirmed,
                     "title": state.project_meta.title,
+                    "has_brief": state.assignment_brief is not None,
+                    "rubric_count": len(state.rubric_items),
+                    "rubric_covered": sum(1 for r in state.rubric_items if r.covered),
                     "outline_count": len(state.outline_sections),
                     "symbol_count": len(state.symbol_table),
                     "terminology_count": len(state.terminology_ledger),
                     "figure_table_count": len(state.figure_table_registry),
                     "open_placeholders": sum(1 for p in state.placeholders if not p.resolved),
                     "audit_gates_passed": sum(1 for g in state.audit_gates if g.status == "passed"),
+                    "active_skills": active_skills,
+                    "folded_skills": folded_skills,
+                    "profiled_datasets_count": len(state.profiled_datasets),
                 },
             }
+            reminders: list[str] = []
+            stage_warnings: list[str] = []
+
+            if state.stage in ("outline_review", "drafting", "auditing") and not state.project_meta.discipline_confirmed:
+                stage_warnings.append(
+                    f"阶段护栏提醒：当前已推进至 `{state.stage}` 阶段，但尚未与学生确认课程所属学科大类（`discipline_confirmed=False`），"
+                    "请尽快确认以锁定学科写作与审校基准。"
+                )
+
+            if state.stage == "drafting" and not state.outline_sections and state.scenario != "polish_and_defense":
+                stage_warnings.append(
+                    "阶段护栏提醒：当前已进入正文撰写阶段（`drafting`），但全局账本尚未登记章节大纲（`outline_sections` 为空），"
+                    "建议先与学生确认并写入章节大纲再分章展开。"
+                )
+
             if (
                 (state.stage == "auditing" or bool(args.get("audit_gates")))
                 and "rubric_peer_review" not in state.loaded_skills
             ):
-                res_payload["reminder"] = (
+                msg = (
                     "检测到已进入终审阶段或正在更新 audit_gates，但尚未加载 `rubric_peer_review` 专项审校规范。"
                     "请先调用 `load_skill(skill_name=\"rubric_peer_review\")`，严格按三视角盲审与 12 轴法医一致性清单复核后再定稿。"
                 )
+                stage_warnings.append(msg)
+                reminders.append(msg)
+
+            missing_ptr = [
+                r.rubric_id or r.criterion[:14]
+                for r in state.rubric_items
+                if r.covered and not r.evidence_pointer.strip()
+            ]
+            if missing_ptr and isinstance(args.get("rubric_items"), list):
+                reminders.append(
+                    f"采分点 {', '.join(missing_ptr[:4])} 已标记为已覆盖（covered），但尚未填写 `evidence_pointer`（正文章节/图表具体位置），请补充证据定位以便终审溯源。"
+                )
+
+            if state.stage in ("outline_review", "drafting") and state.rubric_items and state.outline_sections:
+                unmapped = [
+                    f"{r.rubric_id}({r.criterion[:14]})"
+                    for r in state.rubric_items
+                    if not r.mapped_sections and not r.covered
+                ]
+                if unmapped:
+                    reminders.append(
+                        f"当前仍有采分点未关联到大纲承接章节：{', '.join(unmapped[:4])}，建议在 `outline_sections[].rubric_ids` 或 `rubric_items[].mapped_sections` 中补齐映射。"
+                    )
+
+            if state.stage in ("auditing", "delivered"):
+                uncovered_rids = [r.rubric_id or r.criterion[:14] for r in state.rubric_items if not r.covered]
+                if uncovered_rids:
+                    stage_warnings.append(
+                        f"阶段护栏提醒：当前处于 `{state.stage}` 阶段，仍有未覆盖评分点：{', '.join(uncovered_rids[:5])}。"
+                    )
+                open_ph = [p.placeholder_id for p in state.placeholders if not p.resolved]
+                if open_ph:
+                    stage_warnings.append(
+                        f"阶段护栏提醒：当前仍有 {len(open_ph)} 项待补占位符未消解（{', '.join(open_ph[:4])}）。"
+                    )
+
+            if state.stage == "delivered":
+                passed_gates = {g.gate_id for g in state.audit_gates if g.status == "passed"}
+                if len(passed_gates) < 4:
+                    stage_warnings.append(
+                        f"阶段护栏提醒：已标记为交付阶段（`delivered`），但四道终审质量门禁（`audit_gates`）仅通过 "
+                        f"{len(passed_gates)}/4 项，请完成全部四道门禁复核后再正式交稿。"
+                    )
+
+            if stage_warnings:
+                res_payload["stage_warnings"] = stage_warnings
+            if reminders:
+                res_payload["reminder"] = " ".join(reminders)
             return res_payload
+
+        if name == "parse_assignment_brief":
+            res = await parse_assignment_brief(
+                file_paths=args.get("file_paths"),
+                raw_text=str(args.get("raw_text") or ""),
+                allowed_roots=self._allowed_read_roots(state.session_id),
+                settings=self.settings,
+            )
+            if res.get("ok") and bool(args.get("apply_to_state", True)):
+                apply_parsed_brief_to_state(state, res, overwrite_meta=False)
+                self.store.save_state(state)
+                res["applied_to_state"] = True
+                res["rubric_items"] = [r.model_dump() for r in state.rubric_items]
+            return res
 
         if name == "file_parser":
             return await asyncio.to_thread(
@@ -263,13 +419,19 @@ class ToolRegistry:
             return res
 
         if name == "profile_dataset":
-            return await asyncio.to_thread(
+            file_path_arg = str(args.get("file_path", ""))
+            res = await asyncio.to_thread(
                 profile_dataset,
-                file_path=str(args.get("file_path", "")),
+                file_path=file_path_arg,
                 allowed_roots=self._allowed_read_roots(state.session_id),
                 group_by=args.get("group_by"),
                 sheet_name=args.get("sheet_name"),
             )
+            if res.get("ok"):
+                state.mark_dataset_profiled(file_path_arg)
+                self.store.save_state(state)
+                res["profiled_datasets"] = list(state.profiled_datasets)
+            return res
 
         if name == "web_search":
             return await search_web(
@@ -281,21 +443,35 @@ class ToolRegistry:
             )
 
         if name == "python_sandbox":
-            return await asyncio.to_thread(
+            purpose = str(args.get("purpose", "statistics"))
+            input_files_arg = args.get("input_files")
+            res = await asyncio.to_thread(
                 run_python_sandbox,
                 code=str(args.get("code", "")),
-                purpose=str(args.get("purpose", "statistics")),
+                purpose=purpose,
                 sandbox_root=self.settings.sandbox_dir,
                 session_id=state.session_id,
-                input_files=args.get("input_files"),
+                input_files=input_files_arg,
                 allowed_input_roots=self._allowed_read_roots(state.session_id),
                 timeout_sec=int(args.get("timeout_sec", 20)),
                 backend=self.settings.sandbox_backend,
                 docker_image=self.settings.sandbox_docker_image,
             )
+            if purpose == "plotting":
+                unprofiled = self._find_unprofiled_tabular_files(state, input_files_arg)
+                if unprofiled:
+                    res["stage_warnings"] = [
+                        f"阶段护栏提醒：检测到会话包含尚未剖析的表格数据文件（{', '.join(unprofiled[:4])}），"
+                        "在调用 python_sandbox(purpose='plotting') 绘制定量图前应先调用 profile_dataset 检查样本量与分布"
+                        "（严禁 n<10 画均值柱、双 Y 轴或饼图）。"
+                    ]
+            return res
 
         if name == "document_exporter":
-            return await asyncio.to_thread(
+            blocked = self._check_early_export_gate(state, args)
+            if blocked is not None:
+                return blocked
+            res = await asyncio.to_thread(
                 export_document,
                 source_markdown=str(args.get("source_markdown", "")),
                 target_format=str(args.get("target_format", "docx")),
@@ -305,10 +481,26 @@ class ToolRegistry:
                 template_path=args.get("template_path"),
                 citation_style=str(args.get("citation_style", state.project_meta.citation_style)),
                 overwrite_confirmed=bool(args.get("overwrite_confirmed", False)),
+                state=state,
             )
+            export_stage_warnings: list[str] = []
+            if state.stage not in ("auditing", "delivered"):
+                export_stage_warnings.append(
+                    f"阶段护栏提醒：当前处于 `{state.stage}` 阶段（尚未完成 `auditing` 四道质量门禁终审），本次导出建议仅作为阶段草稿预览。"
+                )
+            elif "rubric_peer_review" not in state.loaded_skills:
+                export_stage_warnings.append(
+                    "阶段护栏提醒：正式终审导出前建议先调用 `load_skill(skill_name='rubric_peer_review')` 完成 12 轴一致性复核。"
+                )
+            if export_stage_warnings:
+                res["stage_warnings"] = export_stage_warnings
+            return res
 
         if name == "export_defense_pptx":
-            return await asyncio.to_thread(
+            blocked = self._check_early_export_gate(state, args)
+            if blocked is not None:
+                return blocked
+            res = await asyncio.to_thread(
                 export_defense_pptx,
                 deck_title=str(args.get("deck_title") or state.project_meta.title or "本科课程答辩汇报"),
                 slides=args.get("slides") or [],
@@ -318,5 +510,16 @@ class ToolRegistry:
                 subtitle=str(args.get("subtitle") or state.project_meta.course_name or ""),
                 overwrite_confirmed=bool(args.get("overwrite_confirmed", False)),
             )
+            pptx_warnings: list[str] = []
+            if state.stage not in ("auditing", "delivered") and state.scenario != "polish_and_defense":
+                pptx_warnings.append(
+                    f"阶段护栏提醒：当前处于 `{state.stage}` 阶段，主报告尚未完成终审定稿，答辩 PPT 数据请在终审后二次核对。"
+                )
+            open_ph = sum(1 for p in state.placeholders if not p.resolved)
+            if open_ph > 0:
+                pptx_warnings.append(f"阶段护栏提醒：当前会话仍有 {open_ph} 项待补占位符未消解，请确认答辩幻灯片未引用待补数值。")
+            if pptx_warnings:
+                res["stage_warnings"] = pptx_warnings
+            return res
 
         return {"ok": False, "error": f"未知工具：{name}"}

@@ -72,6 +72,7 @@ _STAGE_LABELS: dict[str, str] = {
 _TOOL_LABELS: dict[str, str] = {
     "load_skill": "加载技能规范",
     "update_session_state": "同步状态账本",
+    "parse_assignment_brief": "解析作业要求与采分点",
     "file_parser": "解析课程文档",
     "profile_dataset": "剖析数据与选图顾问",
     "academic_search": "检索学术文献",

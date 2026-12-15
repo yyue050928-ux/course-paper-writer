@@ -43,6 +43,7 @@ import {
 import type {
   ApprovalMode,
   ArtifactItem,
+  AssignmentBrief,
   AuthUser,
   AvailableModelsResponse,
   ChatTurnItem,
@@ -51,6 +52,7 @@ import type {
   DisciplineType,
   HealthInfo,
   ModelSettingsInfo,
+  RubricItem,
   ScenarioType,
   SessionListItem,
   SessionState,
@@ -191,6 +193,8 @@ export default function App() {
   const [textbookResults, setTextbookResults] = useState<TextbookCandidate[]>([]);
   const [importingTextbookId, setImportingTextbookId] = useState("");
   const [importedTextbookIds, setImportedTextbookIds] = useState<string[]>([]);
+  const [parsingBrief, setParsingBrief] = useState(false);
+  const [savingBrief, setSavingBrief] = useState(false);
 
   const abortRef = useRef<AbortController | null>(null);
   const bottomRef = useRef<HTMLDivElement | null>(null);
@@ -681,6 +685,127 @@ export default function App() {
     }
   };
 
+  const handleUploadAndParseBrief = async (opts: {
+    files?: File[];
+    rawText?: string;
+    useExistingFiles?: boolean;
+  }) => {
+    if (!activeSessionId || parsingBrief) return;
+    const sid = activeSessionId;
+    setParsingBrief(true);
+    try {
+      const uploadedNames: string[] = [];
+      if (opts.files && opts.files.length > 0) {
+        for (const f of opts.files) {
+          const up = await api.uploadFile(sid, f);
+          uploadedNames.push(up.name);
+        }
+        const detail = await api.getSession(sid);
+        setFiles(detail.files);
+      }
+
+      const targetFilePaths = opts.useExistingFiles
+        ? files
+            .map((f) => f.name)
+            .filter((name) => !name.startsWith("教材档案_"))
+        : uploadedNames;
+
+      const res = await api.parseBrief(sid, {
+        file_paths: targetFilePaths,
+        raw_text: opts.rawText || "",
+        apply_to_state: true,
+        overwrite_meta: true,
+      });
+
+      if (!res.ok) {
+        notify(res.error || "未能提取到明确的作业要求，请尝试直接粘贴要求文字");
+        return;
+      }
+
+      setSessionState(res.state);
+      const nextDisc = res.state.project_meta.discipline || "";
+      const nextScen = res.state.scenario;
+      if (nextDisc) setPendingDiscipline(nextDisc);
+      if (nextScen) {
+        setPendingScenario(nextScen);
+        setSelectedTaskTitle(SCENARIO_LABELS[nextScen]);
+      }
+
+      // Pre-fill composer smoothly if empty or still holding a generic starter prompt
+      const trimmedInput = input.trim();
+      if (!trimmedInput || ALL_TEMPLATE_PROMPTS.has(trimmedInput)) {
+        const coursePart = res.state.project_meta.course_name
+          ? `《${res.state.project_meta.course_name}》`
+          : "本门课程";
+        const scenPart = nextScen ? SCENARIO_LABELS[nextScen] : "课程作业";
+        const wcPart = res.state.project_meta.target_word_count
+          ? `（目标约 ${res.state.project_meta.target_word_count} 字）`
+          : "";
+        setInput(
+          `我已导入${coursePart}${scenPart}的作业要求和评分标准${wcPart}，请结合课程资料和评分点先帮我梳理选题与章节大纲。`
+        );
+      }
+
+      if (onboardingStep === 1) {
+        setOnboardingStep(nextScen ? 3 : 2);
+      }
+      await refreshSessions();
+
+      const rubricCount = (res.rubric_items || []).length;
+      const warnNote = res.warnings && res.warnings.length > 0 ? `（提示：${res.warnings[0]}）` : "";
+      notify(
+        rubricCount > 0
+          ? `已提取作业要求与 ${rubricCount} 项评分点${warnNote}`
+          : `已提取作业格式与字数要求${warnNote}`
+      );
+    } catch (err) {
+      notify(err instanceof Error ? err.message : "解析作业要求失败");
+    } finally {
+      setParsingBrief(false);
+    }
+  };
+
+  const handleUpdateBrief = async (payload: {
+    assignment_brief?: Partial<AssignmentBrief> | null;
+    rubric_items?: RubricItem[];
+    confirmed_by_user?: boolean;
+  }) => {
+    if (!activeSessionId) return;
+    setSavingBrief(true);
+    try {
+      const res = await api.updateBrief(activeSessionId, payload);
+      setSessionState(res.state);
+      notify("已保存作业要求与评分点");
+    } catch (err) {
+      notify(err instanceof Error ? err.message : "保存作业要求失败");
+    } finally {
+      setSavingBrief(false);
+    }
+  };
+
+  const handleInspectorParseBriefText = async (rawText: string) => {
+    if (!activeSessionId || !rawText.trim()) return;
+    setSavingBrief(true);
+    try {
+      const res = await api.parseBrief(activeSessionId, {
+        raw_text: rawText,
+        apply_to_state: true,
+        overwrite_meta: false,
+      });
+      if (!res.ok) {
+        notify(res.error || "未能提取到有效的作业要求");
+        return;
+      }
+      setSessionState(res.state);
+      await refreshSessions();
+      notify(`已提取 ${(res.rubric_items || []).length} 项评分点与格式要求`);
+    } catch (err) {
+      notify(err instanceof Error ? err.message : "提取作业要求失败");
+    } finally {
+      setSavingBrief(false);
+    }
+  };
+
   const handleRenameSession = async (sid: string, title: string) => {
     const trimmed = title.trim();
     if (!trimmed) return;
@@ -1159,10 +1284,14 @@ export default function App() {
               textbookResults={textbookResults}
               importingTextbookId={importingTextbookId}
               importedTextbookIds={importedTextbookIds}
+              assignmentBrief={sessionState?.assignment_brief}
+              rubricItems={sessionState?.rubric_items}
+              parsingBrief={parsingBrief}
               onStepChange={(nextStep) => setOnboardingStep(nextStep)}
               onSelectDiscipline={(disc) => void handleOnboardingSelectDiscipline(disc)}
               onSelectStarterCard={handleSelectStarterCard}
               onTriggerFileUpload={() => composerFileRef.current?.click()}
+              onUploadAndParseBrief={(opts) => void handleUploadAndParseBrief(opts)}
               onTextbookTitleChange={setTextbookTitle}
               onTextbookPublisherChange={setTextbookPublisher}
               onSearchTextbooks={() => void handleSearchTextbooks()}
@@ -1497,6 +1626,9 @@ export default function App() {
               artifacts={artifacts}
               onQuickPrompt={(p) => void sendMessage(p)}
               onCitationStyleChange={(style) => void handleCitationStyleChange(style)}
+              onUpdateBrief={(payload) => handleUpdateBrief(payload)}
+              onParseBriefText={(txt) => handleInspectorParseBriefText(txt)}
+              savingBrief={savingBrief || parsingBrief}
               onClose={() => setShowInspector(false)}
               reserveTitleBar={desktopWin.frameless}
               onToggleMaximize={() => void desktopWin.toggleMaximize()}

@@ -41,6 +41,7 @@ def test_schemas_are_valid_and_aligned(test_settings: Settings) -> None:
     assert tool_names == [
         "load_skill",
         "update_session_state",
+        "parse_assignment_brief",
         "file_parser",
         "academic_search",
         "textbook_search",
