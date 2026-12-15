@@ -9,6 +9,7 @@ import {
   PanelRightClose,
   PanelRightOpen,
   Paperclip,
+  Plus,
   ShieldCheck,
   SlidersHorizontal,
   Sparkles,
@@ -182,7 +183,7 @@ export default function App() {
   const [pendingScenario, setPendingScenario] = useState<ScenarioType | null>(null);
   const [selectedTaskTitle, setSelectedTaskTitle] = useState("");
   const [onboardedSessionIds, setOnboardedSessionIds] = useState<Set<string>>(loadOnboardedSessionIds);
-  const [blankOnboardingDone, setBlankOnboardingDone] = useState(false);
+  const [creatingSession, setCreatingSession] = useState(false);
   const [streaming, setStreaming] = useState(false);
   const [uploading, setUploading] = useState(false);
   const [dragOver, setDragOver] = useState(false);
@@ -199,7 +200,7 @@ export default function App() {
   const bottomRef = useRef<HTMLDivElement | null>(null);
   const composerFileRef = useRef<HTMLInputElement | null>(null);
   const composerTextareaRef = useRef<HTMLTextAreaElement | null>(null);
-  const ensureSessionPromiseRef = useRef<Promise<string> | null>(null);
+  const creatingSessionRef = useRef(false);
 
   const markSessionOnboarded = useCallback((sid: string) => {
     if (!sid) return;
@@ -252,7 +253,6 @@ export default function App() {
     setPendingDiscipline("");
     setPendingScenario(null);
     setSelectedTaskTitle("");
-    setBlankOnboardingDone(false);
     setTextbookTitle("");
     setTextbookPublisher("");
     setTextbookResults([]);
@@ -297,43 +297,40 @@ export default function App() {
 
   const createAndOpenSession = useCallback(
     async (scenario?: ScenarioType) => {
-      const created = await api.createSession(scenario ? { scenario } : undefined);
-      await refreshSessions();
-      await loadSessionDetail(created.session_id);
-      if (!scenario) {
-        setOnboardingStep(1);
-        setPendingDiscipline("");
-        setPendingScenario(null);
-        setSelectedTaskTitle("");
-        setInput("");
-      }
-      return created.session_id;
-    },
-    [loadSessionDetail, refreshSessions]
-  );
-
-  const ensureActiveSessionSilent = useCallback(
-    async (initPayload?: {
-      discipline?: DisciplineType;
-      discipline_confirmed?: boolean;
-      scenario?: ScenarioType | null;
-    }): Promise<string> => {
-      if (activeSessionId) return activeSessionId;
-      if (ensureSessionPromiseRef.current) return ensureSessionPromiseRef.current;
-      const p = (async () => {
-        const created = await api.createSession(initPayload);
+      if (creatingSessionRef.current) return "";
+      creatingSessionRef.current = true;
+      setCreatingSession(true);
+      try {
+        const created = await api.createSession(scenario ? { scenario } : undefined);
         setActiveSessionId(created.session_id);
         setSessionState(created.state);
+        setMessages([]);
+        setFiles([]);
+        setArtifacts([]);
         setApprovalMode(created.approval_mode);
+        setOnboardingStep(scenario ? 3 : 1);
+        setPendingDiscipline(created.state.project_meta.discipline || "");
+        setPendingScenario(created.state.scenario);
+        setSelectedTaskTitle(created.state.scenario ? SCENARIO_LABELS[created.state.scenario] : "");
+        setTextbookTitle("");
+        setTextbookPublisher("");
+        setTextbookResults([]);
+        setTextbookSearched(false);
+        setImportedTextbookIds([]);
+        if (!scenario) {
+          setInput("");
+        }
         await refreshSessions();
         return created.session_id;
-      })().finally(() => {
-        ensureSessionPromiseRef.current = null;
-      });
-      ensureSessionPromiseRef.current = p;
-      return p;
+      } catch (err) {
+        notify(err instanceof Error ? err.message : "新建课程写作任务失败");
+        return "";
+      } finally {
+        creatingSessionRef.current = false;
+        setCreatingSession(false);
+      }
     },
-    [activeSessionId, refreshSessions]
+    [refreshSessions]
   );
 
   // Seamless passwordless workspace bootstrap (desktop local user or isolated web guest)
@@ -452,7 +449,11 @@ export default function App() {
   }, []);
 
   const handleUploadFiles = async (fileList: FileList | File[]) => {
-    const sid = await ensureActiveSessionSilent();
+    if (!activeSessionId) {
+      notify("请先新建课程写作任务，再上传课程资料");
+      return;
+    }
+    const sid = activeSessionId;
     setUploading(true);
     try {
       const arr = Array.from(fileList);
@@ -536,15 +537,15 @@ export default function App() {
   };
 
   const handleOnboardingSelectDiscipline = async (discipline: DisciplineType) => {
+    if (!activeSessionId) return;
     setPendingDiscipline(discipline);
     setSelectedTaskTitle("");
     setOnboardingStep(2);
     try {
-      const sid = await ensureActiveSessionSilent({
+      const res = await api.setDiscipline(activeSessionId, {
         discipline,
-        discipline_confirmed: Boolean(discipline),
+        confirmed: Boolean(discipline),
       });
-      const res = await api.setDiscipline(sid, { discipline, confirmed: Boolean(discipline) });
       setSessionState(res.state);
       await refreshSessions();
     } catch (err) {
@@ -557,6 +558,7 @@ export default function App() {
     title: string;
     prompt: string;
   }) => {
+    if (!activeSessionId) return;
     setPendingScenario(opts.scenario);
     setSelectedTaskTitle(opts.title);
     const trimmed = input.trim();
@@ -565,12 +567,7 @@ export default function App() {
     }
     setOnboardingStep(3);
     try {
-      const sid = await ensureActiveSessionSilent({
-        discipline: pendingDiscipline,
-        discipline_confirmed: Boolean(pendingDiscipline),
-        scenario: opts.scenario,
-      });
-      const res = await api.setScenario(sid, opts.scenario);
+      const res = await api.setScenario(activeSessionId, opts.scenario);
       setSessionState(res.state);
       await refreshSessions();
     } catch (err) {
@@ -599,10 +596,8 @@ export default function App() {
   };
 
   const handleCompleteOnboarding = async () => {
-    setBlankOnboardingDone(true);
-    if (activeSessionId) {
-      markSessionOnboarded(activeSessionId);
-    }
+    if (!activeSessionId) return;
+    markSessionOnboarded(activeSessionId);
     setSessionState((prev) =>
       prev
         ? {
@@ -613,13 +608,7 @@ export default function App() {
     );
     focusComposerEnd();
     try {
-      const sid = await ensureActiveSessionSilent({
-        discipline: pendingDiscipline,
-        discipline_confirmed: Boolean(pendingDiscipline),
-        scenario: pendingScenario,
-      });
-      markSessionOnboarded(sid);
-      const res = await api.completeOnboarding(sid, true);
+      const res = await api.completeOnboarding(activeSessionId, true);
       setSessionState(res.state);
       await refreshSessions();
     } catch (err) {
@@ -642,6 +631,7 @@ export default function App() {
   };
 
   const handleSearchTextbooks = async () => {
+    if (!activeSessionId) return;
     const cleanTitle = textbookTitle.trim();
     if (!cleanTitle) {
       notify("请先输入教材书名，再点击在线查找电子书");
@@ -650,12 +640,7 @@ export default function App() {
     setSearchingTextbooks(true);
     setTextbookSearched(false);
     try {
-      const sid = await ensureActiveSessionSilent({
-        discipline: pendingDiscipline,
-        discipline_confirmed: Boolean(pendingDiscipline),
-        scenario: pendingScenario,
-      });
-      const res = await api.searchTextbooks(sid, {
+      const res = await api.searchTextbooks(activeSessionId, {
         title: cleanTitle,
         publisher: textbookPublisher.trim(),
         limit: 6,
@@ -680,16 +665,11 @@ export default function App() {
   };
 
   const handleImportTextbook = async (book: TextbookCandidate) => {
-    if (importingTextbookId) return;
+    if (!activeSessionId || importingTextbookId) return;
     setImportingTextbookId(book.id);
     try {
-      const sid = await ensureActiveSessionSilent({
-        discipline: pendingDiscipline,
-        discipline_confirmed: Boolean(pendingDiscipline),
-        scenario: pendingScenario,
-      });
       const { id: _ignoreId, ...bookPayload } = book;
-      const res = await api.importTextbook(sid, bookPayload);
+      const res = await api.importTextbook(activeSessionId, bookPayload);
       setFiles(res.files);
       setSessionState(res.state);
       setImportedTextbookIds((prev) => (prev.includes(book.id) ? prev : [...prev, book.id]));
@@ -707,12 +687,9 @@ export default function App() {
   };
 
   const handleCitationStyleChange = async (citationStyle: CitationStyleType) => {
-    let sid = activeSessionId;
-    if (!sid) {
-      sid = await createAndOpenSession();
-    }
+    if (!activeSessionId) return;
     try {
-      const res = await api.setCitationStyle(sid, citationStyle);
+      const res = await api.setCitationStyle(activeSessionId, citationStyle);
       setSessionState(res.state);
       notify(`已切换参考文献格式：${CITATION_STYLE_LABELS[citationStyle]}`);
     } catch (err) {
@@ -775,16 +752,12 @@ export default function App() {
       return;
     }
 
-    let sid = activeSessionId;
+    const sid = activeSessionId;
     if (!sid) {
-      sid = await ensureActiveSessionSilent({
-        discipline: pendingDiscipline,
-        discipline_confirmed: Boolean(pendingDiscipline),
-        scenario: pendingScenario,
-      });
+      notify("请先新建课程写作任务");
+      return;
     }
     markSessionOnboarded(sid);
-    setBlankOnboardingDone(true);
 
     if (!textOverride) setInput("");
 
@@ -941,6 +914,9 @@ export default function App() {
     }));
   };
 
+  const hasActiveSession = Boolean(activeSessionId);
+  const inspectorVisible = hasActiveSession && showInspector;
+
   return (
     <div className="aurora-canvas relative h-screen w-screen overflow-hidden">
       {desktopWin.frameless && (
@@ -957,7 +933,7 @@ export default function App() {
           }`}
           onDragOver={(e) => {
             e.preventDefault();
-            setDragOver(true);
+            if (hasActiveSession) setDragOver(true);
           }}
           onDragLeave={(e) => {
             if (e.currentTarget === e.target) setDragOver(false);
@@ -965,6 +941,12 @@ export default function App() {
           onDrop={(e) => {
             e.preventDefault();
             setDragOver(false);
+            if (!hasActiveSession) {
+              if (e.dataTransfer.files?.length) {
+                notify("请先新建课程写作任务，再挂载课程资料");
+              }
+              return;
+            }
             if (e.dataTransfer.files?.length) {
               void handleUploadFiles(e.dataTransfer.files);
             }
@@ -1003,6 +985,7 @@ export default function App() {
             }}
             sessions={sessions}
             activeSessionId={activeSessionId}
+            creatingSession={creatingSession}
             files={files}
             uploading={uploading}
             onNewSession={(sc) => void createAndOpenSession(sc)}
@@ -1060,10 +1043,23 @@ export default function App() {
 
       {/* Center Workspace */}
       <main id="cpw-workspace-main" className="relative flex min-w-0 flex-1 flex-col overflow-hidden">
+        <input
+          ref={composerFileRef}
+          type="file"
+          multiple
+          className="hidden"
+          onChange={(e) => {
+            if (e.target.files?.length) {
+              void handleUploadFiles(e.target.files);
+              e.target.value = "";
+            }
+          }}
+        />
+
         {/* Minimalist Top Bar */}
         <header
           className={`pywebview-drag-region relative z-20 flex min-h-14 shrink-0 flex-wrap items-center justify-between gap-2 border-b border-stone-200/80 bg-white/55 py-2 pl-5 backdrop-blur-md ${
-            desktopWin.frameless ? (showInspector ? "pr-[148px] xl:pr-5" : "pr-[148px]") : "pr-5"
+            desktopWin.frameless ? (inspectorVisible ? "pr-[148px] xl:pr-5" : "pr-[148px]") : "pr-5"
           }`}
           onDoubleClick={(e) => {
             if (desktopWin.frameless && e.target === e.currentTarget) void desktopWin.toggleMaximize();
@@ -1071,16 +1067,18 @@ export default function App() {
         >
           <div className="flex min-w-0 items-center gap-2">
             <h2 className="truncate text-sm font-semibold text-stone-800">
-              {sessionState?.project_meta.title ||
-                sessionState?.project_meta.course_name ||
-                "新课程写作任务"}
+              {hasActiveSession
+                ? sessionState?.project_meta.title ||
+                  sessionState?.project_meta.course_name ||
+                  "新课程写作任务"
+                : "课程写作工作台"}
             </h2>
-            {sessionState?.scenario && (
+            {hasActiveSession && sessionState?.scenario && (
               <span className="shrink-0 whitespace-nowrap rounded-full bg-claude-100/80 px-2.5 py-0.5 text-[11px] font-medium text-claude-700">
                 {SCENARIO_LABELS[sessionState.scenario]}
               </span>
             )}
-            {sessionState?.project_meta.discipline && (
+            {hasActiveSession && sessionState?.project_meta.discipline && (
               <span className="inline-flex shrink-0 items-center gap-1 whitespace-nowrap rounded-full bg-stone-100 px-2.5 py-0.5 text-[11px] font-medium text-stone-700 ring-1 ring-stone-200/90">
                 <GraduationCap className="h-3 w-3 text-claude-600" />
                 {DISCIPLINE_LABELS[sessionState.project_meta.discipline]}
@@ -1088,24 +1086,26 @@ export default function App() {
             )}
           </div>
 
-          <div className="flex shrink-0 items-center gap-2">
-            <button
-              type="button"
-              onClick={() => setShowInspector((v) => !v)}
-              className="shrink-0 rounded-xl p-2 text-stone-500 transition hover:bg-white/80 hover:text-claude-700"
-              title="显示 / 隐藏右侧「写作进度与生成文件」面板"
-            >
-              {showInspector ? (
-                <PanelRightClose className="h-4 w-4" />
-              ) : (
-                <PanelRightOpen className="h-4 w-4" />
-              )}
-            </button>
-          </div>
+          {hasActiveSession && (
+            <div className="flex shrink-0 items-center gap-2">
+              <button
+                type="button"
+                onClick={() => setShowInspector((v) => !v)}
+                className="shrink-0 rounded-xl p-2 text-stone-500 transition hover:bg-white/80 hover:text-claude-700"
+                title="显示 / 隐藏右侧「写作进度与生成文件」面板"
+              >
+                {showInspector ? (
+                  <PanelRightClose className="h-4 w-4" />
+                ) : (
+                  <PanelRightOpen className="h-4 w-4" />
+                )}
+              </button>
+            </div>
+          )}
         </header>
 
         {/* Compact 6-Stage Academic Workflow Progress Rail */}
-        {(messages.length > 0 || sessionState?.scenario) && (() => {
+        {hasActiveSession && (messages.length > 0 || sessionState?.scenario) && (() => {
           const activeIdx = WORKFLOW_STAGES.findIndex((s) => s.key === (sessionState?.stage || "intake"));
           const activeSpecialists = (sessionState?.loaded_skills || []).filter(
             (sk): sk is SpecialistSkillType => sk in SPECIALIST_SKILL_LABELS
@@ -1154,11 +1154,13 @@ export default function App() {
           );
         })()}
 
-        {/* Step-by-Step Pop-up Onboarding Tabs (Subject -> What to Do -> Course Materials) */}
+        {/* Step-by-Step Pop-up Onboarding Tabs (only shown after user creates/selects a task) */}
         {sessionBootstrapped &&
+          hasActiveSession &&
+          Boolean(sessionState) &&
           messages.length === 0 &&
           !sessionState?.project_meta.onboarding_completed &&
-          !(activeSessionId ? onboardedSessionIds.has(activeSessionId) : blankOnboardingDone) && (
+          !onboardedSessionIds.has(activeSessionId) && (
             <SessionOnboardingModal
               step={onboardingStep}
               discipline={sessionState?.project_meta.discipline ?? pendingDiscipline}
@@ -1191,6 +1193,43 @@ export default function App() {
             />
           )}
 
+        {!hasActiveSession ? (
+          <div
+            data-testid="empty-no-task-prompt"
+            className="flex flex-1 flex-col items-center justify-center px-6 py-14 text-center"
+          >
+            {sessionBootstrapped ? (
+              <div className="glass-card flex max-w-md flex-col items-center rounded-3xl border border-stone-200/85 px-8 py-10 shadow-sm">
+                <div className="brand-gradient-bg mb-4 flex h-12 w-12 items-center justify-center rounded-2xl text-white shadow-sm shadow-claude-300/45">
+                  <GraduationCap className="h-6 w-6" />
+                </div>
+                <h3 className="text-base font-semibold tracking-tight text-stone-900">
+                  尚未新建课程写作任务
+                </h3>
+                <p className="mt-2 text-xs leading-relaxed text-stone-500">
+                  请先新建一个课程写作任务；新建后将自动弹出科目选择、写作类型与课程资料选项卡。
+                </p>
+                <button
+                  type="button"
+                  data-testid="empty-create-task-btn"
+                  disabled={creatingSession}
+                  onClick={() => void createAndOpenSession()}
+                  className="brand-gradient-bg mt-6 inline-flex items-center justify-center gap-1.5 rounded-xl px-5 py-2.5 text-xs font-semibold text-white shadow-sm shadow-claude-300/45 transition hover:opacity-95 disabled:opacity-50"
+                >
+                  {creatingSession ? (
+                    <Loader2 className="h-4 w-4 animate-spin" />
+                  ) : (
+                    <Plus className="h-4 w-4" />
+                  )}
+                  新建课程写作任务
+                </button>
+              </div>
+            ) : (
+              <Loader2 className="h-5 w-5 animate-spin text-claude-400" />
+            )}
+          </div>
+        ) : (
+          <>
         {/* Scrollable Message Stream (Clean Chat Window — Previous 3 Onboarding Tabs Never Reappear Here) */}
         <div className="flex-1 overflow-y-auto px-6 py-6">
           <div className="mx-auto flex min-h-full max-w-[780px] flex-col">
@@ -1338,18 +1377,6 @@ export default function App() {
                   >
                     <Paperclip className="h-4 w-4" />
                   </button>
-                  <input
-                    ref={composerFileRef}
-                    type="file"
-                    multiple
-                    className="hidden"
-                    onChange={(e) => {
-                      if (e.target.files?.length) {
-                        void handleUploadFiles(e.target.files);
-                        e.target.value = "";
-                      }
-                    }}
-                  />
 
                   {modelSettings &&
                     (modelSettings.has_effective_backend ?? modelSettings.has_effective_api_key) && (
@@ -1470,10 +1497,12 @@ export default function App() {
             </div>
           </div>
         </div>
+          </>
+        )}
       </main>
 
       {/* Right Collapsible Inspector (inline 3rd column on xl+, slide-over drawer on compact screens) */}
-      {showInspector && (
+      {inspectorVisible && (
         <>
           <div
             className="fixed inset-0 z-30 bg-stone-900/15 backdrop-blur-[1px] xl:hidden"

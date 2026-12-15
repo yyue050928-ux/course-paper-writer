@@ -41,6 +41,7 @@ interface Props {
   onOpenCliQuota?: () => void;
   sessions: SessionListItem[];
   activeSessionId: string;
+  creatingSession?: boolean;
   files: UploadedFileItem[];
   uploading: boolean;
   onNewSession: (scenario?: ScenarioType) => void;
@@ -75,6 +76,7 @@ export function Sidebar({
   onOpenCliQuota,
   sessions,
   activeSessionId,
+  creatingSession = false,
   files,
   uploading,
   onNewSession,
@@ -142,8 +144,9 @@ export function Sidebar({
       <div className="px-4 pb-3">
         <button
           type="button"
+          disabled={creatingSession}
           onClick={() => onNewSession()}
-          className="brand-gradient-bg flex w-full items-center justify-center gap-1.5 rounded-xl py-2.5 text-xs font-semibold text-white shadow-sm shadow-claude-300/40 transition hover:opacity-95"
+          className="brand-gradient-bg flex w-full items-center justify-center gap-1.5 rounded-xl py-2.5 text-xs font-semibold text-white shadow-sm shadow-claude-300/40 transition hover:opacity-95 disabled:opacity-50"
         >
           <Plus className="h-4 w-4" />
           新建课程写作任务
@@ -281,8 +284,8 @@ export function Sidebar({
           <span className="text-[11px] font-medium text-stone-500">当前课程资料（{files.length}）</span>
           <button
             type="button"
-            disabled={uploading}
-            onClick={() => fileInputRef.current?.click()}
+            disabled={uploading || !activeSessionId}
+            onClick={() => activeSessionId && fileInputRef.current?.click()}
             className="inline-flex items-center gap-1 rounded-lg bg-claude-50 px-2 py-0.5 text-[11px] font-medium text-claude-600 transition hover:bg-claude-100 disabled:opacity-40"
           >
             <UploadCloud className="h-3 w-3" />
@@ -302,7 +305,11 @@ export function Sidebar({
           />
         </div>
 
-        {files.length === 0 ? (
+        {!activeSessionId ? (
+          <div className="rounded-xl border border-dashed border-stone-200/90 bg-stone-50/50 px-3 py-2.5 text-center text-[11px] text-stone-400">
+            新建课程写作任务后可挂载课件与教材
+          </div>
+        ) : files.length === 0 ? (
           <div
             onClick={() => !uploading && fileInputRef.current?.click()}
             className="cursor-pointer rounded-xl border border-dashed border-claude-200/90 bg-white/60 px-3 py-2.5 text-center text-[11px] text-stone-400 transition hover:border-claude-400 hover:text-claude-600"

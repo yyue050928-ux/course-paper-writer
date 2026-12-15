@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "course-paper-writer"
-version = "0.4.8"
+version = "0.4.9"
 description = "Undergraduate coursework academic & engineering writing agent (term papers, lab reports, course design)."
 readme = "README.md"
 license = { file = "LICENSE" }

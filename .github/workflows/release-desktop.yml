@@ -47,7 +47,7 @@ jobs:
           pytest -v
 
   build-windows:
-    name: Build Windows x64 (.exe Installer & Portable Zip)
+    name: Build Windows x64 (.exe Installer)
     needs: test
     runs-on: windows-latest
     steps:
@@ -92,18 +92,12 @@ jobs:
         run: |
           python scripts/build_desktop.py --skip-frontend --installer --version "${{ steps.ver.outputs.version }}"
 
-      - name: Package Portable Zip
-        shell: pwsh
-        run: |
-          Compress-Archive -Path "dist\CoursePaperWriter\*" -DestinationPath "dist\CoursePaperWriter-Windows-x64-v${{ steps.ver.outputs.version }}-Portable.zip" -Force
-
       - name: Upload Windows Artifacts
         uses: actions/upload-artifact@v4
         with:
           name: desktop-windows
           path: |
             dist/installer/*.exe
-            dist/*-Portable.zip
 
   build-macos:
     name: Build macOS Apple Silicon (.dmg)
@@ -189,5 +183,4 @@ jobs:
           fail_on_unmatched_files: true
           files: |
             release-assets/**/*.exe
-            release-assets/**/*.zip
             release-assets/**/*.dmg
