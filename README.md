@@ -3,6 +3,22 @@
 面向高校学生（文/理/工/医/经管全学科）的**结课论文、实验报告、课程设计报告**开源写作工作台。  
 支持 **原生桌面客户端（PyWebView，Windows / macOS 双击即用）**、**公网多用户 Web 部署（Docker Compose）** 与 **命令行终端 CLI**「一源三端」。
 
+## 产品宣传片（v0.4.9 · 45s 全流程演示）
+
+<p align="center">
+  <a href="https://github.com/yyue050928-ux/course-paper-writer/releases/download/v0.4.9/CoursePaperWriter-v0.4.9-promo.mp4" title="点击观看/下载 45 秒 1080p 完整有声宣传片">
+    <img src="docs/assets/promo-preview.webp" alt="Course Paper Writer v0.4.9 产品宣传片动态预览" width="100%" />
+  </a>
+</p>
+
+<p align="center">
+  <a href="https://github.com/yyue050928-ux/course-paper-writer/releases/download/v0.4.9/CoursePaperWriter-v0.4.9-promo.mp4"><strong>▶ 下载 / 观看 45 秒 1080p 完整有声宣传片（MP4）</strong></a>
+  &nbsp;·&nbsp;
+  <a href="https://github.com/yyue050928-ux/course-paper-writer/releases/tag/v0.4.9">前往 v0.4.9 Release 下载桌面客户端</a>
+</p>
+
+> 全片导览：`00:00` 暖羊皮纸工作台亮相 → `00:10` **v0.4.9 三步显式立项引导**（学科分流 / 写作场景 / 课件与教材锚定）→ `00:18` **科研绘图选项卡**（16 类图型 × 12 种视觉风格 × 14 套色盲安全配色）→ `00:27` KaTeX 公式与 Python 沙箱多面板实算出图 → `00:33` 四道审校门禁、多源引文核验与原生 Word / 答辩 PPT 闭环交付。
+
 ### 核心特性
 - **开写前学科分流 + 双层 11 技能工作流（v0.2 全面升级）**：创作前先确认课程所属**学科大类（工科 / 理科 / 经管社科 / 文史哲法 / 医农交叉）**自动切换写作范式、图表策略与审校基准；内置 4 大主场景（结课论文 / 实验报告 / 课程设计 / 润色答辩）+ 7 大跨场景专项能力（**文献精读卡**、**数据剖析与多面板科研绘图**、**学术架构与机理示意图**、**数学建模拆题与模型决策**、**多源引文字段核验**、**反防御主文精炼与去 AI 味**、**三视角盲审与 12 轴法医一致性终审**）；
 - **暖羊皮纸极简工作台（v0.3 全面焕新）**：暖羊皮纸（`#FAF9F5`）· 暖陶土（`#D97757`）· 暖炭黑（`#141413`）极简三栏界面，Windows 原生无边框一体化窗口控件，配顶部六阶段门禁进度轨、对话栏思考强度胶囊滑块（`关 / 低 / 中 / 高`）、学科大类选择器与右侧「写作进度与生成文件」面板，原生渲染 **Markdown + KaTeX 数学公式 + Mermaid 架构图**；
