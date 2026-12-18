@@ -324,6 +324,48 @@ class PromptManager:
         return "\n".join(lines)
 
     @staticmethod
+    def _render_draft_and_review_index_block(state: SessionState) -> str:
+        open_issues = [i for i in state.review_issues if i.status == "open"]
+        if not state.draft_sections and not open_issues and state.stage not in ("drafting", "auditing"):
+            return ""
+
+        lines: list[str] = [
+            "# Section Drafts & Structured Review Ledger（章节草稿库与结构化审校纪律）",
+        ]
+        if state.draft_sections:
+            total_wc = sum(d.word_count for d in state.draft_sections)
+            lines.append(
+                f"当前已持久化保存 **{len(state.draft_sections)}** 个章节草稿（累计约 **{total_wc}** 字；正文存放在草稿库，此处仅展示轻量索引）："
+            )
+            lines.append("| 章节 ID | 章节标题 | 当前版本 | 字数 | 状态 | 内容摘要 |")
+            lines.append("| :--- | :--- | :--- | :--- | :--- | :--- |")
+            for d in state.draft_sections:
+                s_title = d.title.replace("|", "/")
+                s_sum = (d.summary or "-").replace("|", "/")
+                lines.append(
+                    f"| {d.section_id} | {s_title} | v{d.version} | {d.word_count} | {d.status} | {s_sum} |"
+                )
+        else:
+            lines.append("当前草稿库尚无已保存章节。")
+
+        if open_issues:
+            c_cnt = sum(1 for i in open_issues if i.severity == "critical")
+            m_cnt = sum(1 for i in open_issues if i.severity == "major")
+            n_cnt = sum(1 for i in open_issues if i.severity == "minor")
+            lines.append(
+                f"\n- **待处理审校建议**：共 **{len(open_issues)}** 条（关键 `{c_cnt}` / 重要 `{m_cnt}` / 细节 `{n_cnt}`），明细见下方 `<session_state>` 中的 `review_issues`。"
+            )
+
+        lines.append(
+            "\n**草稿持久化与审校闭环纪律**：\n"
+            "1. 每写完或改完一章正文，**必须立即调用 `save_section_draft` 落盘保存**，切勿只在聊天回复里输出正文而不入库；\n"
+            "2. 局部修改、润色或续写某章前，**先调用 `read_section_draft(section_id=...)` 读取最新底稿**，避免丢段或覆盖学生手动微调的内容；\n"
+            "3. 全文初稿完成后进入 `auditing` 阶段，调用 `run_independent_review` 生成结构化审校建议；按某条建议改完章节后，在 `save_section_draft(resolved_issue_ids=[...])` 或 `resolve_review_issue` 中同步关闭对应 `issue_id`；\n"
+            "4. 导出 `.docx` / `.tex` / `.pdf` 时，优先传 `document_exporter(use_saved_drafts=true, ...)` 自动按大纲顺序完整拼装导出。"
+        )
+        return "\n".join(lines)
+
+    @staticmethod
     def resolve_stage_skills(state: SessionState) -> tuple[list[SkillName], list[SkillName]]:
         """Partition state.loaded_skills into (active_expanded_skills, folded_digest_skills) for state.stage."""
         stage_set = STAGE_ACTIVE_SPECIALIST_SKILLS.get(state.stage, frozenset())
@@ -359,10 +401,58 @@ class PromptManager:
             "saved_ratio": round(saved_chars / baseline_chars, 4) if baseline_chars > 0 else 0.0,
         }
 
+    @staticmethod
+    def _render_student_profile_and_memories_block(
+        state: SessionState,
+        user_profile: dict[str, object] | None = None,
+        active_memories: list[dict[str, object]] | None = None,
+    ) -> list[str]:
+        blocks: list[str] = []
+        if isinstance(user_profile, dict):
+            p_lines: list[str] = []
+            major = str(user_profile.get("major") or "").strip()
+            grade = str(user_profile.get("grade_level") or "").strip()
+            if major or grade:
+                p_lines.append(f"- **专业与年级**：{' · '.join(x for x in (major, grade) if x)}")
+            w_notes = str(user_profile.get("writing_style_notes") or "").strip()
+            if w_notes:
+                p_lines.append(f"- **个人写作偏好**：{w_notes[:200]}")
+            s_notes = str(user_profile.get("school_template_notes") or "").strip()
+            if s_notes:
+                p_lines.append(f"- **学校常用排版/格式习惯**：{s_notes[:200]}")
+            if p_lines:
+                blocks.append(
+                    "# Student Academic Profile（学生个人学术档案 · 仅在本会话任务书未另行规定时作为默认参考）\n"
+                    + "\n".join(p_lines)
+                )
+
+        if state.stage in ("drafting", "auditing") and active_memories:
+            m_lines: list[str] = [
+                "# Historical Writing Reminders（该学生历史作业高频易错点提醒）",
+                "以下为该学生在同门类历史课程写作中曾确认修正的真实短板，请在本次正文撰写与终审复核中主动规避（切勿在回复中生硬背诵这些条目）：",
+            ]
+            for idx, m in enumerate(active_memories[:5], start=1):
+                if not isinstance(m, dict):
+                    continue
+                summary = str(m.get("pattern_summary") or "").strip()
+                if not summary:
+                    continue
+                dim_label = str(m.get("dimension_label") or m.get("dimension") or "写作规范")
+                cnt = int(m.get("evidence_count") or 1)
+                freq_tag = f"（历史出现 {cnt} 次）" if cnt > 1 else ""
+                m_lines.append(f"{idx}. 【{dim_label}】{summary}{freq_tag}")
+            if len(m_lines) > 2:
+                blocks.append("\n".join(m_lines))
+
+        return blocks
+
     def build_system_prompt(
         self,
         state: SessionState,
         uploaded_files: list[str] | None = None,
+        *,
+        user_profile: dict[str, object] | None = None,
+        active_memories: list[dict[str, object]] | None = None,
     ) -> str:
         sections: list[str] = [self.load_router_prompt()]
 
@@ -434,6 +524,19 @@ class PromptManager:
         brief_contract_block = self._render_brief_contract_block(state)
         if brief_contract_block:
             sections.append(brief_contract_block)
+
+        # Inject lightweight section drafts index & structured review workflow rules (never full prose)
+        draft_index_block = self._render_draft_and_review_index_block(state)
+        if draft_index_block:
+            sections.append(draft_index_block)
+
+        # Inject explicit student academic profile & stage-scoped (drafting/auditing) Top-5 writing reminders
+        for mem_block in self._render_student_profile_and_memories_block(
+            state,
+            user_profile=user_profile,
+            active_memories=active_memories,
+        ):
+            sections.append(mem_block)
 
         # Inject global consistency ledger + guidance to keep it synced via update_session_state
         sections.append(

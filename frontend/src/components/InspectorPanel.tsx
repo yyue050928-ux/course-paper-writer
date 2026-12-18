@@ -7,12 +7,19 @@ import {
   ChevronDown,
   Copy,
   Download,
+  Eye,
   FileOutput,
+  FileText,
+  History,
   ListTree,
+  Loader2,
   Pencil,
   Plus,
   Presentation,
+  RotateCcw,
+  Save,
   ShieldCheck,
+  Sparkles,
   Target,
   Trash2,
   Wand2,
@@ -24,8 +31,12 @@ import type {
   AssignmentBrief,
   AuditGateStatus,
   CitationStyleType,
+  ReviewDimension,
+  ReviewIssueStatus,
+  ReviewSeverity,
   RubricCoverageStatus,
   RubricItem,
+  SectionDraftRecord,
   SessionState,
   VerificationStatus,
 } from "../types";
@@ -33,6 +44,8 @@ import {
   CITATION_STYLE_LABELS,
   CITATION_STYLE_OPTIONS,
   DISCIPLINE_LABELS,
+  REVIEW_DIMENSION_LABELS,
+  REVIEW_SEVERITY_LABELS,
 } from "../types";
 
 const REF_BADGE_MAP: Record<VerificationStatus, { label: string; cls: string }> = {
@@ -57,6 +70,19 @@ const RUBRIC_STATUS_MAP: Record<RubricCoverageStatus, { label: string; cls: stri
   uncovered: { label: "未覆盖", cls: "bg-claude-50 text-claude-700 ring-claude-200/80" },
 };
 
+const SEVERITY_BADGE_MAP: Record<ReviewSeverity, { cls: string }> = {
+  critical: { cls: "bg-rose-50 text-rose-700 ring-rose-200/85" },
+  major: { cls: "bg-amber-50 text-amber-700 ring-amber-200/85" },
+  minor: { cls: "bg-sky-50 text-sky-700 ring-sky-200/85" },
+};
+
+const ISSUE_STATUS_LABEL: Record<ReviewIssueStatus, { label: string; cls: string }> = {
+  open: { label: "待处理", cls: "bg-claude-50 text-claude-700" },
+  accepted: { label: "AI已修改", cls: "bg-emerald-50 text-emerald-700" },
+  user_edited: { label: "我已自改", cls: "bg-teal-50 text-teal-700" },
+  dismissed: { label: "已忽略", cls: "bg-stone-100 text-stone-500" },
+};
+
 interface Props {
   state: SessionState | null;
   artifacts: ArtifactItem[];
@@ -68,6 +94,8 @@ interface Props {
     confirmed_by_user?: boolean;
   }) => Promise<void> | void;
   onParseBriefText?: (rawText: string) => Promise<void> | void;
+  onStateSync?: (nextState: SessionState) => void;
+  onNotify?: (message: string) => void;
   savingBrief?: boolean;
   onClose?: () => void;
   /** Frameless desktop window: leave room for the window buttons in the top-right corner. */
@@ -75,7 +103,7 @@ interface Props {
   onToggleMaximize?: () => void;
 }
 
-type TabKey = "outline" | "refs" | "placeholders" | "artifacts";
+type TabKey = "outline" | "drafts" | "review" | "refs" | "artifacts";
 
 export function InspectorPanel({
   state,
@@ -84,6 +112,8 @@ export function InspectorPanel({
   onCitationStyleChange,
   onUpdateBrief,
   onParseBriefText,
+  onStateSync,
+  onNotify,
   savingBrief = false,
   onClose,
   reserveTitleBar = false,
@@ -102,6 +132,65 @@ export function InspectorPanel({
   const [draftDeadline, setDraftDeadline] = useState("");
   const [draftRubrics, setDraftRubrics] = useState<RubricItem[]>([]);
 
+  // Section drafts tab state
+  const [sectionDrafts, setSectionDrafts] = useState<SectionDraftRecord[]>([]);
+  const [loadingDrafts, setLoadingDrafts] = useState(false);
+  const [activeSectionId, setActiveSectionId] = useState<string | null>(null);
+  const [sectionVersions, setSectionVersions] = useState<SectionDraftRecord[]>([]);
+  const [previewVersion, setPreviewVersion] = useState<number | null>(null);
+  const [editTitle, setEditTitle] = useState("");
+  const [editContent, setEditContent] = useState("");
+  const [savingDraft, setSavingDraft] = useState(false);
+  const [addingNewSection, setAddingNewSection] = useState(false);
+  const [newSectionId, setNewSectionId] = useState("");
+  const [assembledPreview, setAssembledPreview] = useState<{
+    markdown: string;
+    total_word_count: number;
+    preflight_warnings: string[];
+  } | null>(null);
+  const [copiedFull, setCopiedFull] = useState(false);
+
+  // Structured review tab state
+  const [runningReview, setRunningReview] = useState(false);
+  const [reviewSummary, setReviewSummary] = useState("");
+  const [dimFilter, setDimFilter] = useState<ReviewDimension | "all">("all");
+  const [showResolvedIssues, setShowResolvedIssues] = useState(false);
+  const [updatingIssueId, setUpdatingIssueId] = useState<string | null>(null);
+
+  const sessionId = state?.session_id || "";
+  const draftMetaSig = JSON.stringify(
+    (state?.draft_sections || []).map((d) => `${d.section_id}:${d.version}:${d.word_count}`)
+  );
+
+  useEffect(() => {
+    setActiveSectionId(null);
+    setAssembledPreview(null);
+    setAddingNewSection(false);
+    setReviewSummary("");
+  }, [sessionId]);
+
+  useEffect(() => {
+    if (!sessionId || tab !== "drafts") return;
+    let cancelled = false;
+    setLoadingDrafts(true);
+    api
+      .listDrafts(sessionId)
+      .then((res) => {
+        if (!cancelled) {
+          setSectionDrafts(res.drafts || []);
+        }
+      })
+      .catch(() => {
+        // ignore transient load failure
+      })
+      .finally(() => {
+        if (!cancelled) setLoadingDrafts(false);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [sessionId, tab, draftMetaSig]);
+
   useEffect(() => {
     if (!showCitationMenu) return;
     const handlePointerDown = (ev: MouseEvent) => {
@@ -116,12 +205,165 @@ export function InspectorPanel({
   const currentCitationStyle: CitationStyleType = state?.project_meta.citation_style || "gbt7714";
 
   const outlines = state?.outline_sections || [];
+  const draftMetas = state?.draft_sections || [];
+  const reviewIssues = state?.review_issues || [];
+  const openReviewIssues = reviewIssues.filter((i) => i.status === "open");
+  const criticalOpenCount = openReviewIssues.filter((i) => i.severity === "critical").length;
+  const resolvedReviewIssues = reviewIssues.filter((i) => i.status !== "open");
   const brief = state?.assignment_brief || null;
   const rubrics = state?.rubric_items || [];
   const auditGates = state?.audit_gates || [];
   const refs = state?.verified_references || [];
   const placeholders = state?.placeholders || [];
   const openPlaceholders = placeholders.filter((p) => !p.resolved).length;
+
+  const openSectionEditor = async (secId: string) => {
+    if (!sessionId) return;
+    if (activeSectionId === secId) {
+      setActiveSectionId(null);
+      return;
+    }
+    setActiveSectionId(secId);
+    setAddingNewSection(false);
+    try {
+      const res = await api.getDraftDetail(sessionId, secId);
+      setEditTitle(res.draft.title);
+      setEditContent(res.draft.content_md);
+      setSectionVersions(res.versions || []);
+      setPreviewVersion(res.draft.version);
+    } catch {
+      const local = sectionDrafts.find((d) => d.section_id === secId);
+      if (local) {
+        setEditTitle(local.title);
+        setEditContent(local.content_md);
+        setSectionVersions([local]);
+        setPreviewVersion(local.version);
+      }
+    }
+  };
+
+  const handleSelectVersion = (ver: number) => {
+    setPreviewVersion(ver);
+    const hit = sectionVersions.find((v) => v.version === ver);
+    if (hit) {
+      setEditTitle(hit.title);
+      setEditContent(hit.content_md);
+    }
+  };
+
+  const handleSaveSectionDraft = async (restoreVer?: number) => {
+    if (!sessionId) return;
+    const targetSecId = addingNewSection ? newSectionId.trim() : activeSectionId;
+    if (!targetSecId) {
+      onNotify?.("请先填写章节编号（如 sec1）");
+      return;
+    }
+    if (!restoreVer && !editContent.trim()) {
+      onNotify?.("草稿正文内容不能为空");
+      return;
+    }
+    setSavingDraft(true);
+    try {
+      const res = await api.saveDraft(sessionId, targetSecId, {
+        title: editTitle.trim() || targetSecId,
+        content_md: editContent,
+        status: "revised",
+        change_note: restoreVer ? `恢复至版本 v${restoreVer}` : "手动编辑保存",
+        restore_version: restoreVer,
+      });
+      onStateSync?.(res.state);
+      setSectionVersions(res.versions || []);
+      setPreviewVersion(res.draft.version);
+      setEditTitle(res.draft.title);
+      setEditContent(res.draft.content_md);
+      setAddingNewSection(false);
+      setActiveSectionId(targetSecId);
+      const listRes = await api.listDrafts(sessionId);
+      setSectionDrafts(listRes.drafts || []);
+      onNotify?.(
+        restoreVer ? `已恢复至版本 v${restoreVer}（保存为 v${res.draft.version}）` : `已保存章节草稿 v${res.draft.version}`
+      );
+    } catch (err) {
+      onNotify?.(err instanceof Error ? err.message : "保存章节草稿失败");
+    } finally {
+      setSavingDraft(false);
+    }
+  };
+
+  const handleAssemblePreview = async () => {
+    if (!sessionId) return;
+    if (assembledPreview) {
+      setAssembledPreview(null);
+      return;
+    }
+    try {
+      const res = await api.assembleDrafts(sessionId);
+      setAssembledPreview({
+        markdown: res.markdown,
+        total_word_count: res.total_word_count,
+        preflight_warnings: res.preflight_warnings || [],
+      });
+    } catch (err) {
+      onNotify?.(err instanceof Error ? err.message : "汇总全文失败");
+    }
+  };
+
+  const handleCopyFullDraft = async () => {
+    if (!sessionId) return;
+    try {
+      const res = assembledPreview || (await api.assembleDrafts(sessionId));
+      if (!res.markdown.trim()) {
+        onNotify?.("暂无已保存的章节草稿可复制");
+        return;
+      }
+      await navigator.clipboard.writeText(res.markdown);
+      setCopiedFull(true);
+      setTimeout(() => setCopiedFull(false), 1800);
+      onNotify?.(`已复制全文 Markdown（约 ${res.total_word_count} 字）`);
+    } catch {
+      onNotify?.("复制失败，请先打开全文预览手动复制");
+    }
+  };
+
+  const handleRunFullReview = async () => {
+    if (!sessionId || runningReview) return;
+    setRunningReview(true);
+    try {
+      const res = await api.runReview(sessionId, { replace_open: true });
+      onStateSync?.(res.state);
+      setReviewSummary(res.summary || "");
+      onNotify?.(res.summary || "已完成全文审校");
+    } catch (err) {
+      onNotify?.(err instanceof Error ? err.message : "审校请求失败");
+    } finally {
+      setRunningReview(false);
+    }
+  };
+
+  const handleIssueDecision = async (issueId: string, status: ReviewIssueStatus, note = "") => {
+    if (!sessionId) return;
+    setUpdatingIssueId(issueId);
+    try {
+      const res = await api.patchReviewIssue(sessionId, issueId, {
+        status,
+        decision_note: note,
+      });
+      onStateSync?.(res.state);
+      const label =
+        status === "user_edited"
+          ? "已标记为「我已自改」"
+          : status === "dismissed"
+            ? "已忽略该条建议"
+            : status === "open"
+              ? "已重新打开该条建议"
+              : "已更新审校建议状态";
+      onNotify?.(label);
+    } catch (err) {
+      onNotify?.(err instanceof Error ? err.message : "更新审校状态失败");
+    } finally {
+      setUpdatingIssueId(null);
+    }
+  };
 
   const hasBriefOrRubrics =
     rubrics.length > 0 ||
@@ -208,7 +450,7 @@ export function InspectorPanel({
   };
 
   return (
-    <aside className="glass-panel flex h-full w-[316px] shrink-0 flex-col border-y-0 border-r-0">
+    <aside className="glass-panel flex h-full w-[336px] shrink-0 flex-col border-y-0 border-r-0">
       {/* Header & Tabs */}
       <div
         className={`pywebview-drag-region border-b border-stone-200/80 px-4 pb-3 ${reserveTitleBar ? "pt-10" : "pt-4"}`}
@@ -281,38 +523,43 @@ export function InspectorPanel({
           </div>
         </div>
 
-        <div className="grid grid-cols-4 gap-1 rounded-xl bg-stone-100/75 p-1 text-[11px] font-medium">
+        <div className="grid grid-cols-5 gap-1 rounded-xl bg-stone-100/75 p-1 text-[10.5px] font-medium">
           {(
             [
-              { key: "outline", label: "大纲", icon: ListTree, count: outlines.length },
-              { key: "refs", label: "引文", icon: BookOpen, count: refs.length },
-              { key: "placeholders", label: "待补", icon: AlertCircle, count: openPlaceholders },
-              { key: "artifacts", label: "文件", icon: FileOutput, count: artifacts.length },
+              { key: "outline", label: "要求", icon: ListTree, count: outlines.length || rubrics.length, testId: "inspector-tab-outline" },
+              { key: "drafts", label: "草稿", icon: FileText, count: draftMetas.length, testId: "inspector-tab-drafts" },
+              { key: "review", label: "审校", icon: ShieldCheck, count: openReviewIssues.length, testId: "inspector-tab-review" },
+              { key: "refs", label: "文献", icon: BookOpen, count: refs.length, testId: "inspector-tab-refs" },
+              { key: "artifacts", label: "产物", icon: FileOutput, count: artifacts.length + openPlaceholders, testId: "inspector-tab-artifacts" },
             ] as const
           ).map((t) => {
             const Icon = t.icon;
             const active = tab === t.key;
+            const urgent = t.key === "review" && criticalOpenCount > 0;
             return (
               <button
                 key={t.key}
                 type="button"
+                data-testid={t.testId}
                 onClick={() => setTab(t.key)}
-                className={`flex flex-col items-center gap-0.5 rounded-lg py-1.5 transition ${
+                className={`flex flex-col items-center gap-0.5 whitespace-nowrap rounded-lg py-1.5 transition ${
                   active
                     ? "bg-white text-claude-700 shadow-sm"
                     : "text-stone-500 hover:text-stone-800"
                 }`}
               >
-                <div className="flex items-center gap-1">
-                  <Icon className="h-3 w-3" />
+                <div className="flex items-center gap-0.5">
+                  <Icon className="h-3 w-3 shrink-0" />
                   <span>{t.label}</span>
                 </div>
                 {t.count > 0 && (
                   <span
-                    className={`text-[9px] ${
-                      t.key === "placeholders" && openPlaceholders > 0
-                        ? "font-semibold text-claude-500"
-                        : "text-stone-400"
+                    className={`rounded-full px-1 text-[9px] leading-tight ${
+                      urgent
+                        ? "bg-rose-500 font-semibold text-white"
+                        : t.key === "review" && openReviewIssues.length > 0
+                          ? "font-semibold text-amber-600"
+                          : "text-stone-400"
                     }`}
                   >
                     {t.count}
@@ -734,6 +981,526 @@ export function InspectorPanel({
           </div>
         )}
 
+        {tab === "drafts" && (
+          <div className="space-y-3" data-testid="inspector-drafts-panel">
+            {/* Summary & Quick Actions */}
+            <div className="rounded-2xl border border-claude-200/80 bg-white/90 p-3 shadow-2xs">
+              <div className="flex items-center justify-between gap-2">
+                <div>
+                  <div className="text-[11px] font-semibold text-stone-800">逐章正文草稿</div>
+                  <div className="mt-0.5 text-[10px] text-stone-500">
+                    已保存 <span className="font-semibold text-claude-700">{draftMetas.length}</span> 章 · 共约{" "}
+                    <span className="font-semibold text-claude-700">
+                      {draftMetas.reduce((acc, d) => acc + (d.word_count || 0), 0)}
+                    </span>{" "}
+                    字
+                    {state?.project_meta.target_word_count
+                      ? ` / 目标 ${state.project_meta.target_word_count} 字`
+                      : ""}
+                  </div>
+                </div>
+                <button
+                  type="button"
+                  data-testid="add-draft-section-btn"
+                  onClick={() => {
+                    setAddingNewSection((v) => !v);
+                    setActiveSectionId(null);
+                    setNewSectionId(`sec${draftMetas.length + 1}`);
+                    setEditTitle("");
+                    setEditContent("");
+                  }}
+                  className="inline-flex items-center gap-1 rounded-lg bg-claude-50 px-2 py-1 text-[10px] font-medium text-claude-700 ring-1 ring-claude-200/75 transition hover:bg-claude-100"
+                >
+                  <Plus className="h-3 w-3" />
+                  <span>{addingNewSection ? "取消" : "手写章节"}</span>
+                </button>
+              </div>
+
+              {draftMetas.length > 0 && (
+                <div className="mt-2.5 flex items-center gap-1.5 border-t border-stone-100 pt-2">
+                  <button
+                    type="button"
+                    data-testid="toggle-assemble-preview-btn"
+                    onClick={() => void handleAssemblePreview()}
+                    className="inline-flex flex-1 items-center justify-center gap-1 rounded-lg border border-stone-200 bg-stone-50/80 py-1 text-[10.5px] font-medium text-stone-700 transition hover:bg-stone-100"
+                  >
+                    <Eye className="h-3 w-3 text-claude-600" />
+                    <span>{assembledPreview ? "收起全文预览" : "预览整篇正文"}</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => void handleCopyFullDraft()}
+                    className="inline-flex flex-1 items-center justify-center gap-1 rounded-lg border border-stone-200 bg-stone-50/80 py-1 text-[10.5px] font-medium text-stone-700 transition hover:bg-stone-100"
+                  >
+                    {copiedFull ? (
+                      <>
+                        <Check className="h-3 w-3 text-teal-600" />
+                        <span>已复制全文</span>
+                      </>
+                    ) : (
+                      <>
+                        <Copy className="h-3 w-3 text-claude-600" />
+                        <span>复制全文</span>
+                      </>
+                    )}
+                  </button>
+                </div>
+              )}
+            </div>
+
+            {/* Manual Add New Section Form */}
+            {addingNewSection && (
+              <div className="space-y-2 rounded-2xl border border-claude-200 bg-white p-3 text-xs shadow-xs">
+                <div className="text-[11px] font-semibold text-stone-700">新增或粘贴单章草稿</div>
+                <div className="grid grid-cols-3 gap-1.5">
+                  <input
+                    type="text"
+                    value={newSectionId}
+                    onChange={(e) => setNewSectionId(e.target.value)}
+                    placeholder="编号 如 sec1"
+                    data-testid="new-draft-section-id"
+                    className="rounded-lg border border-stone-200 px-2 py-1 text-[11px] outline-none focus:border-claude-400"
+                  />
+                  <input
+                    type="text"
+                    value={editTitle}
+                    onChange={(e) => setEditTitle(e.target.value)}
+                    placeholder="章节标题 如 1 引言"
+                    data-testid="new-draft-title"
+                    className="col-span-2 rounded-lg border border-stone-200 px-2 py-1 text-[11px] outline-none focus:border-claude-400"
+                  />
+                </div>
+                <textarea
+                  rows={6}
+                  value={editContent}
+                  onChange={(e) => setEditContent(e.target.value)}
+                  placeholder="粘贴或输入本章 Markdown 正文..."
+                  data-testid="new-draft-content"
+                  className="w-full rounded-xl border border-stone-200 p-2 text-[11px] leading-relaxed outline-none focus:border-claude-400"
+                />
+                <div className="flex justify-end gap-1.5">
+                  <button
+                    type="button"
+                    onClick={() => setAddingNewSection(false)}
+                    className="rounded-lg px-2.5 py-1 text-[11px] text-stone-500 hover:bg-stone-100"
+                  >
+                    取消
+                  </button>
+                  <button
+                    type="button"
+                    disabled={savingDraft}
+                    data-testid="save-new-draft-btn"
+                    onClick={() => void handleSaveSectionDraft()}
+                    className="brand-gradient-bg inline-flex items-center gap-1 rounded-lg px-3 py-1 text-[11px] font-medium text-white shadow-2xs disabled:opacity-50"
+                  >
+                    <Save className="h-3 w-3" />
+                    <span>{savingDraft ? "保存中..." : "保存草稿"}</span>
+                  </button>
+                </div>
+              </div>
+            )}
+
+            {/* Full Assembled Preview Box */}
+            {assembledPreview && (
+              <div
+                data-testid="assembled-draft-preview"
+                className="space-y-2 rounded-2xl border border-claude-200/85 bg-white p-3 text-xs shadow-2xs"
+              >
+                <div className="flex items-center justify-between">
+                  <span className="text-[11px] font-semibold text-claude-700">
+                    全文汇总预览（约 {assembledPreview.total_word_count} 字）
+                  </span>
+                  <button
+                    type="button"
+                    onClick={() => setAssembledPreview(null)}
+                    className="text-[10px] text-stone-400 hover:text-stone-600"
+                  >
+                    关闭
+                  </button>
+                </div>
+                {assembledPreview.preflight_warnings.length > 0 && (
+                  <div className="space-y-1 rounded-xl bg-amber-50/85 p-2 text-[10px] text-amber-800">
+                    <div className="font-semibold">交稿前自检提醒：</div>
+                    {assembledPreview.preflight_warnings.map((w, idx) => (
+                      <div key={idx}>• {w}</div>
+                    ))}
+                  </div>
+                )}
+                <pre className="max-h-56 overflow-y-auto whitespace-pre-wrap rounded-xl bg-stone-50 p-2.5 font-sans text-[11px] leading-relaxed text-stone-700">
+                  {assembledPreview.markdown || "暂无内容"}
+                </pre>
+              </div>
+            )}
+
+            {/* Saved Section Cards */}
+            {loadingDrafts && draftMetas.length === 0 ? (
+              <div className="flex items-center justify-center gap-1.5 py-6 text-xs text-stone-400">
+                <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                <span>正在加载草稿...</span>
+              </div>
+            ) : draftMetas.length === 0 && outlines.length === 0 ? (
+              <div className="rounded-2xl border border-dashed border-claude-200/80 bg-white/60 p-4 text-center text-xs leading-relaxed text-stone-400">
+                AI 每写完一章会自动保存在这里，支持随时查看历史版本、手动微调或一键汇总导出，再也不怕长文改丢段落。
+              </div>
+            ) : (
+              <div className="space-y-2">
+                {draftMetas.map((meta) => {
+                  const isOpen = activeSectionId === meta.section_id;
+                  return (
+                    <div
+                      key={meta.section_id}
+                      data-testid={`draft-card-${meta.section_id}`}
+                      className="rounded-xl border border-stone-200/85 bg-white/90 p-3 text-xs shadow-2xs"
+                    >
+                      <div className="flex items-start justify-between gap-2">
+                        <div className="min-w-0">
+                          <div className="flex items-center gap-1.5">
+                            <span className="truncate font-semibold text-stone-800">{meta.title}</span>
+                            <span className="shrink-0 rounded-full bg-claude-50 px-1.5 py-0.5 font-mono text-[9.5px] font-semibold text-claude-700">
+                              v{meta.version}
+                            </span>
+                          </div>
+                          <div className="mt-0.5 text-[10px] text-stone-400">
+                            {meta.word_count} 字 · {meta.status === "revised" ? "已修改" : meta.status === "approved" ? "已定稿" : "已保存"}
+                          </div>
+                        </div>
+                        <button
+                          type="button"
+                          data-testid={`edit-draft-btn-${meta.section_id}`}
+                          onClick={() => void openSectionEditor(meta.section_id)}
+                          className="shrink-0 rounded-lg bg-stone-100 px-2 py-1 text-[10px] font-medium text-stone-700 transition hover:bg-claude-50 hover:text-claude-700"
+                        >
+                          {isOpen ? "收起" : "查看 / 修改"}
+                        </button>
+                      </div>
+
+                      {!isOpen && meta.summary && (
+                        <p className="mt-1.5 line-clamp-2 text-[11px] leading-relaxed text-stone-500">
+                          {meta.summary}
+                        </p>
+                      )}
+
+                      {isOpen && (
+                        <div className="mt-2.5 space-y-2 border-t border-stone-100 pt-2.5">
+                          {sectionVersions.length > 1 && (
+                            <div className="flex items-center justify-between gap-1.5 rounded-lg bg-stone-50 px-2 py-1 text-[10px]">
+                              <span className="inline-flex items-center gap-1 text-stone-500">
+                                <History className="h-3 w-3" />
+                                历史版本：
+                              </span>
+                              <div className="flex items-center gap-1">
+                                <select
+                                  aria-label="选择草稿历史版本"
+                                  data-testid={`version-select-${meta.section_id}`}
+                                  value={previewVersion ?? meta.version}
+                                  onChange={(e) => handleSelectVersion(Number(e.target.value))}
+                                  className="rounded border border-stone-200 bg-white px-1.5 py-0.5 text-[10px] text-stone-700"
+                                >
+                                  {sectionVersions.map((v) => (
+                                    <option key={v.version} value={v.version}>
+                                      v{v.version} ({v.word_count}字 · {v.change_note || "保存"})
+                                    </option>
+                                  ))}
+                                </select>
+                                {previewVersion !== null && previewVersion !== meta.version && (
+                                  <button
+                                    type="button"
+                                    disabled={savingDraft}
+                                    data-testid={`restore-version-btn-${meta.section_id}`}
+                                    onClick={() => void handleSaveSectionDraft(previewVersion)}
+                                    className="inline-flex items-center gap-0.5 rounded bg-amber-50 px-1.5 py-0.5 font-medium text-amber-700 ring-1 ring-amber-200 hover:bg-amber-100"
+                                  >
+                                    <RotateCcw className="h-2.5 w-2.5" />
+                                    恢复此版
+                                  </button>
+                                )}
+                              </div>
+                            </div>
+                          )}
+
+                          <input
+                            type="text"
+                            value={editTitle}
+                            onChange={(e) => setEditTitle(e.target.value)}
+                            className="w-full rounded-lg border border-stone-200 px-2 py-1 text-[11px] font-medium text-stone-800 outline-none focus:border-claude-400"
+                          />
+                          <textarea
+                            rows={8}
+                            data-testid={`edit-draft-textarea-${meta.section_id}`}
+                            value={editContent}
+                            onChange={(e) => setEditContent(e.target.value)}
+                            className="w-full rounded-xl border border-stone-200 p-2 text-[11px] leading-relaxed text-stone-700 outline-none focus:border-claude-400"
+                          />
+                          <div className="flex items-center justify-between gap-1.5">
+                            <button
+                              type="button"
+                              onClick={() =>
+                                onQuickPrompt(
+                                  `请先调用 read_section_draft 读取章节「${meta.title}」(section_id="${meta.section_id}") 的最新草稿，帮我进一步充实论证细节与学术表达，完成后调用 save_section_draft 保存新版本。`
+                                )
+                              }
+                              className="inline-flex items-center gap-1 rounded-lg bg-claude-50 px-2 py-1 text-[10px] font-medium text-claude-700 hover:bg-claude-100"
+                            >
+                              <Wand2 className="h-3 w-3" />
+                              <span>让 AI 润色本章</span>
+                            </button>
+                            <button
+                              type="button"
+                              disabled={savingDraft}
+                              data-testid={`save-draft-btn-${meta.section_id}`}
+                              onClick={() => void handleSaveSectionDraft()}
+                              className="brand-gradient-bg inline-flex items-center gap-1 rounded-lg px-2.5 py-1 text-[10.5px] font-medium text-white shadow-2xs disabled:opacity-50"
+                            >
+                              <Save className="h-3 w-3" />
+                              <span>{savingDraft ? "保存中..." : "保存修改"}</span>
+                            </button>
+                          </div>
+                        </div>
+                      )}
+                    </div>
+                  );
+                })}
+
+                {/* Outline sections not yet drafted */}
+                {outlines
+                  .filter((o) => !draftMetas.some((d) => d.section_id === o.section_id))
+                  .map((o) => (
+                    <div
+                      key={`pending_${o.section_id}`}
+                      className="flex items-center justify-between gap-2 rounded-xl border border-dashed border-stone-200 bg-white/60 p-2.5 text-xs"
+                    >
+                      <div className="min-w-0">
+                        <div className="truncate font-medium text-stone-600">{o.title}</div>
+                        <div className="text-[10px] text-stone-400">
+                          大纲待写章节{o.target_words ? ` · 约 ${o.target_words} 字` : ""}
+                        </div>
+                      </div>
+                      <button
+                        type="button"
+                        onClick={() =>
+                          onQuickPrompt(
+                            `请按照已确认的大纲与评分要求，开始撰写章节「${o.title}」(section_id="${o.section_id}") 的完整正文，写完后立即调用 save_section_draft 保存草稿。`
+                          )
+                        }
+                        className="shrink-0 rounded-lg bg-claude-50 px-2 py-1 text-[10px] font-medium text-claude-700 transition hover:bg-claude-100"
+                      >
+                        让 AI 写这章
+                      </button>
+                    </div>
+                  ))}
+              </div>
+            )}
+          </div>
+        )}
+
+        {tab === "review" && (
+          <div className="space-y-3" data-testid="inspector-review-panel">
+            {/* Top Review Trigger Card */}
+            <div className="rounded-2xl border border-claude-200/80 bg-white/90 p-3 shadow-2xs">
+              <div className="flex items-center justify-between gap-2">
+                <div>
+                  <div className="text-[11px] font-semibold text-stone-800">全文审校建议</div>
+                  <div className="mt-0.5 text-[10px] text-stone-500">
+                    待处理 <span className="font-semibold text-claude-700">{openReviewIssues.length}</span> 条
+                    {resolvedReviewIssues.length > 0 && ` · 已处理 ${resolvedReviewIssues.length} 条`}
+                  </div>
+                </div>
+                <button
+                  type="button"
+                  disabled={runningReview || !sessionId}
+                  data-testid="run-full-review-btn"
+                  onClick={() => void handleRunFullReview()}
+                  className="brand-gradient-bg inline-flex items-center gap-1 rounded-xl px-3 py-1.5 text-[11px] font-medium text-white shadow-2xs transition hover:opacity-95 disabled:opacity-55"
+                >
+                  {runningReview ? (
+                    <>
+                      <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                      <span>审校中...</span>
+                    </>
+                  ) : (
+                    <>
+                      <Sparkles className="h-3.5 w-3.5" />
+                      <span>{reviewIssues.length > 0 ? "重新全面审校" : "发起全面审校"}</span>
+                    </>
+                  )}
+                </button>
+              </div>
+
+              {reviewSummary && (
+                <p className="mt-2 rounded-xl bg-claude-50/60 px-2.5 py-1.5 text-[10.5px] leading-relaxed text-stone-700">
+                  {reviewSummary}
+                </p>
+              )}
+
+              {reviewIssues.length > 0 && (
+                <div className="mt-2.5 flex flex-wrap gap-1 border-t border-stone-100 pt-2">
+                  {(
+                    [
+                      { key: "all", label: "全部" },
+                      { key: "rubric_gap", label: "评分点" },
+                      { key: "logic", label: "逻辑" },
+                      { key: "evidence_refs", label: "文献/数据" },
+                      { key: "format_consistency", label: "字数/格式" },
+                      { key: "narrative_deai", label: "去套话" },
+                    ] as const
+                  ).map((f) => (
+                    <button
+                      key={f.key}
+                      type="button"
+                      onClick={() => setDimFilter(f.key)}
+                      className={`rounded-full px-2 py-0.5 text-[10px] font-medium transition ${
+                        dimFilter === f.key
+                          ? "bg-claude-600 text-white"
+                          : "bg-stone-100 text-stone-600 hover:bg-stone-200/80"
+                      }`}
+                    >
+                      {f.label}
+                    </button>
+                  ))}
+                </div>
+              )}
+            </div>
+
+            {/* Open Review Issues */}
+            {openReviewIssues.length === 0 && resolvedReviewIssues.length === 0 ? (
+              <div className="rounded-2xl border border-dashed border-claude-200/80 bg-white/60 p-4 text-center text-xs leading-relaxed text-stone-400">
+                写完草稿后点击上方「发起全面审校」，系统将跳出当前对话视角，对照老师评分标准逐条检查遗漏点、引用编号、占位符与套话。
+              </div>
+            ) : (
+              <div className="space-y-2.5">
+                {openReviewIssues
+                  .filter((i) => dimFilter === "all" || i.dimension === dimFilter)
+                  .map((iss) => (
+                    <div
+                      key={iss.issue_id}
+                      data-testid={`review-issue-${iss.issue_id}`}
+                      className="rounded-xl border border-stone-200/90 bg-white p-3 text-xs shadow-2xs"
+                    >
+                      <div className="mb-1.5 flex flex-wrap items-center justify-between gap-1">
+                        <div className="flex items-center gap-1.5">
+                          <span
+                            className={`rounded-full px-1.5 py-0.5 text-[9.5px] font-semibold ring-1 ${
+                              (SEVERITY_BADGE_MAP[iss.severity] || SEVERITY_BADGE_MAP.major).cls
+                            }`}
+                          >
+                            {REVIEW_SEVERITY_LABELS[iss.severity] || "重要建议"}
+                          </span>
+                          <span className="rounded-md bg-stone-100 px-1.5 py-0.5 text-[9.5px] font-medium text-stone-600">
+                            {REVIEW_DIMENSION_LABELS[iss.dimension] || iss.dimension}
+                          </span>
+                        </div>
+                        <span className="font-mono text-[9.5px] text-stone-400">
+                          {iss.section_id ? `章节 ${iss.section_id}` : "全文"} · {iss.issue_id}
+                        </span>
+                      </div>
+
+                      {iss.quote && (
+                        <div className="mb-1.5 rounded-lg border-l-2 border-claude-300 bg-stone-50 px-2 py-1 text-[10.5px] italic text-stone-500">
+                          “{iss.quote}”
+                        </div>
+                      )}
+
+                      <p className="text-[11.5px] font-medium leading-relaxed text-stone-800">{iss.problem}</p>
+                      {iss.suggestion && (
+                        <p className="mt-1 text-[11px] leading-relaxed text-stone-600">
+                          <span className="font-semibold text-claude-700">修改建议：</span>
+                          {iss.suggestion}
+                        </p>
+                      )}
+
+                      <div className="mt-2.5 flex items-center gap-1.5 border-t border-stone-100 pt-2">
+                        <button
+                          type="button"
+                          data-testid={`issue-ai-fix-${iss.issue_id}`}
+                          onClick={() =>
+                            onQuickPrompt(
+                              `请针对审校建议 ${iss.issue_id}${
+                                iss.section_id ? `（先调用 read_section_draft 读取章节 "${iss.section_id}" 最新草稿）` : ""
+                              }进行修改：\n- 问题：${iss.problem}\n- 修改建议：${iss.suggestion}\n完成后请调用 save_section_draft 保存新版本草稿，并将 resolved_issue_ids 设为 ["${iss.issue_id}"]（或调用 resolve_review_issue 标记完成）。`
+                            )
+                          }
+                          className="brand-gradient-bg inline-flex flex-1 items-center justify-center gap-1 rounded-lg py-1.5 text-[10.5px] font-medium text-white shadow-2xs transition hover:opacity-95"
+                        >
+                          <Wand2 className="h-3 w-3" />
+                          <span>让 AI 按此修改</span>
+                        </button>
+                        <button
+                          type="button"
+                          disabled={updatingIssueId === iss.issue_id}
+                          data-testid={`issue-self-edited-${iss.issue_id}`}
+                          onClick={() => void handleIssueDecision(iss.issue_id, "user_edited", "我已手动修改")}
+                          className="rounded-lg border border-teal-200 bg-teal-50/70 px-2 py-1.5 text-[10.5px] font-medium text-teal-700 transition hover:bg-teal-100"
+                        >
+                          我已自改
+                        </button>
+                        <button
+                          type="button"
+                          disabled={updatingIssueId === iss.issue_id}
+                          data-testid={`issue-dismiss-${iss.issue_id}`}
+                          onClick={() => void handleIssueDecision(iss.issue_id, "dismissed", "确认无需修改")}
+                          className="rounded-lg border border-stone-200 bg-stone-50 px-2 py-1.5 text-[10.5px] text-stone-500 transition hover:bg-stone-100 hover:text-stone-700"
+                        >
+                          忽略
+                        </button>
+                      </div>
+                    </div>
+                  ))}
+
+                {openReviewIssues.length === 0 && resolvedReviewIssues.length > 0 && (
+                  <div className="rounded-xl border border-emerald-200/80 bg-emerald-50/50 p-3 text-center text-xs text-emerald-700">
+                    本轮待处理审校建议已全部清零，可以导出终稿啦！
+                  </div>
+                )}
+
+                {/* Resolved Issues Collapsible */}
+                {resolvedReviewIssues.length > 0 && (
+                  <div className="pt-1">
+                    <button
+                      type="button"
+                      data-testid="toggle-resolved-issues-btn"
+                      onClick={() => setShowResolvedIssues((v) => !v)}
+                      className="flex w-full items-center justify-between rounded-xl bg-stone-100/75 px-3 py-1.5 text-[10.5px] font-medium text-stone-600 hover:bg-stone-200/60"
+                    >
+                      <span>已处理的审校记录（{resolvedReviewIssues.length}）</span>
+                      <ChevronDown
+                        className={`h-3.5 w-3.5 transition ${showResolvedIssues ? "rotate-180" : ""}`}
+                      />
+                    </button>
+                    {showResolvedIssues && (
+                      <div className="mt-2 space-y-2">
+                        {resolvedReviewIssues.map((iss) => {
+                          const st = ISSUE_STATUS_LABEL[iss.status] || ISSUE_STATUS_LABEL.accepted;
+                          return (
+                            <div
+                              key={iss.issue_id}
+                              data-testid={`resolved-issue-${iss.issue_id}`}
+                              className="rounded-xl border border-stone-200/70 bg-white/70 p-2.5 text-[11px] text-stone-500"
+                            >
+                              <div className="flex items-center justify-between gap-2">
+                                <span className={`rounded-full px-1.5 py-0.5 text-[9.5px] font-medium ${st.cls}`}>
+                                  {st.label}
+                                </span>
+                                <button
+                                  type="button"
+                                  onClick={() => void handleIssueDecision(iss.issue_id, "open")}
+                                  className="text-[10px] text-claude-600 hover:underline"
+                                >
+                                  重新打开
+                                </button>
+                              </div>
+                              <p className="mt-1 line-clamp-2 text-stone-600">{iss.problem}</p>
+                            </div>
+                          );
+                        })}
+                      </div>
+                    )}
+                  </div>
+                )}
+              </div>
+            )}
+          </div>
+        )}
+
         {tab === "refs" && (
           <div className="space-y-2.5">
             {refs.length === 0 ? (
@@ -787,35 +1554,31 @@ export function InspectorPanel({
           </div>
         )}
 
-        {tab === "placeholders" && (
-          <div className="space-y-2.5">
-            {placeholders.length === 0 ? (
-              <div className="rounded-2xl border border-dashed border-teal-200/80 bg-teal-50/30 p-4 text-center text-xs text-teal-700/80">
-                暂无待补齐的实测数据或截图占位符。
-              </div>
-            ) : (
-              placeholders.map((p) => (
-                <div
-                  key={p.placeholder_id}
-                  className={`rounded-xl border p-3 text-xs ${
-                    p.resolved
-                      ? "border-teal-200/70 bg-teal-50/40 text-stone-500"
-                      : "border-claude-200/80 bg-claude-50/50 text-stone-800"
-                  }`}
-                >
-                  <div className="flex items-center justify-between">
-                    <span className="font-mono text-[11px] font-semibold text-claude-600">{p.placeholder_id}</span>
-                    <span className="text-[10px] text-stone-400">{p.section_id || "正文"}</span>
-                  </div>
-                  <p className="mt-1 text-[11px] leading-relaxed">{p.description}</p>
-                </div>
-              ))
-            )}
-          </div>
-        )}
-
         {tab === "artifacts" && (
           <div className="space-y-3">
+            {placeholders.length > 0 && (
+              <div className="space-y-1.5 rounded-2xl border border-claude-200/75 bg-claude-50/35 p-2.5">
+                <div className="flex items-center gap-1 text-[10.5px] font-semibold text-claude-700">
+                  <AlertCircle className="h-3 w-3" />
+                  <span>待补实测数据与截图（未完成 {openPlaceholders} 项）</span>
+                </div>
+                {placeholders.map((p) => (
+                  <div
+                    key={p.placeholder_id}
+                    className={`rounded-lg border px-2.5 py-1.5 text-[11px] ${
+                      p.resolved
+                        ? "border-teal-200/70 bg-teal-50/40 text-stone-500 line-through"
+                        : "border-claude-200/80 bg-white/85 text-stone-800"
+                    }`}
+                  >
+                    <span className="mr-1.5 font-mono text-[10px] font-semibold text-claude-600">
+                      {p.placeholder_id}
+                    </span>
+                    <span>{p.description}</span>
+                  </div>
+                ))}
+              </div>
+            )}
             {artifacts.length === 0 ? (
               <div className="rounded-2xl border border-dashed border-claude-200/80 bg-white/60 p-4 text-center text-xs text-stone-400">
                 生成的 Matplotlib 实验图表与导出的 Word / LaTeX 文档会显示在这里。
@@ -865,23 +1628,26 @@ export function InspectorPanel({
       <div className="grid grid-cols-3 gap-1.5 border-t border-stone-200/80 p-3">
         <button
           type="button"
+          onClick={() => {
+            setTab("review");
+            void handleRunFullReview();
+          }}
+          className="flex items-center justify-center gap-1 rounded-xl border border-claude-200/85 bg-white/90 py-2 text-[11px] font-medium text-claude-700 transition hover:border-claude-300 hover:bg-claude-50/70"
+        >
+          <ShieldCheck className="h-3.5 w-3.5" />
+          全文审校
+        </button>
+        <button
+          type="button"
           onClick={() =>
             onQuickPrompt(
-              "请加载 rubric_peer_review 对当前文档执行四轮交稿门禁与 12 轴法医一致性终审，并更新审计门禁状态。"
+              "请将当前已保存的全部章节草稿（调用 document_exporter 并设置 use_saved_drafts=true）整理导出为规范排版的 Word (.docx) 文档。"
             )
           }
           className="flex items-center justify-center gap-1 rounded-xl border border-claude-200/85 bg-white/90 py-2 text-[11px] font-medium text-claude-700 transition hover:border-claude-300 hover:bg-claude-50/70"
         >
-          <ShieldCheck className="h-3.5 w-3.5" />
-          终审
-        </button>
-        <button
-          type="button"
-          onClick={() => onQuickPrompt("请把当前已完成的报告内容整理并导出为规范排版的 Word (.docx) 文档。")}
-          className="flex items-center justify-center gap-1 rounded-xl border border-claude-200/85 bg-white/90 py-2 text-[11px] font-medium text-claude-700 transition hover:border-claude-300 hover:bg-claude-50/70"
-        >
           <FileOutput className="h-3.5 w-3.5" />
-          Word
+          导出Word
         </button>
         <button
           type="button"

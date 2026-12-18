@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import re
 import sqlite3
 import uuid
 from contextlib import contextmanager
@@ -50,6 +51,27 @@ AuditGateId = Literal["logic", "evidence_refs", "narrative_deai", "format_consis
 AuditGateStatus = Literal["pending", "passed", "warning", "failed"]
 RubricCoverageStatus = Literal["uncovered", "planned", "partial", "covered"]
 DeliverableKind = Literal["paper", "code", "slides", "dataset", "appendix", "other"]
+DraftSectionStatus = Literal["drafting", "drafted", "revised", "approved"]
+ReviewDimension = Literal[
+    "logic",
+    "evidence_refs",
+    "narrative_deai",
+    "format_consistency",
+    "rubric_gap",
+]
+ReviewSeverity = Literal["critical", "major", "minor"]
+ReviewIssueStatus = Literal["open", "accepted", "user_edited", "dismissed"]
+ReviewIssueSource = Literal["isolated_reviewer", "active_agent", "user"]
+
+
+def estimate_academic_word_count(markdown_text: str) -> int:
+    """Count Chinese characters + English/numeric tokens (excluding fenced code blocks & URLs)."""
+    cleaned = re.sub(r"```.*?```", " ", markdown_text or "", flags=re.DOTALL)
+    cleaned = re.sub(r"!\[([^\]]*)\]\([^)]+\)", r"\1", cleaned)
+    cleaned = re.sub(r"\[([^\]]+)\]\([^)]+\)", r"\1", cleaned)
+    cjk_chars = len(re.findall(r"[\u4e00-\u9fff]", cleaned))
+    ascii_words = len(re.findall(r"[A-Za-z0-9]+(?:[-_'][A-Za-z0-9]+)*", cleaned))
+    return cjk_chars + ascii_words
 
 PRIMARY_SCENARIOS: frozenset[str] = frozenset(
     {"term_paper", "lab_report", "course_design", "polish_and_defense"}
@@ -227,6 +249,32 @@ class AuditGate(BaseModel):
     notes: str = ""
 
 
+class DraftSectionMeta(BaseModel):
+    section_id: str
+    title: str
+    version: int = 1
+    word_count: int = 0
+    status: DraftSectionStatus = "drafted"
+    rubric_ids: list[str] = Field(default_factory=list)
+    summary: str = ""
+    updated_at: str = ""
+
+
+class ReviewIssue(BaseModel):
+    issue_id: str = ""
+    dimension: ReviewDimension = "logic"
+    severity: ReviewSeverity = "major"
+    section_id: str = ""
+    quote: str = ""
+    problem: str
+    suggestion: str = ""
+    status: ReviewIssueStatus = "open"
+    decision_note: str = ""
+    source: ReviewIssueSource = "isolated_reviewer"
+    created_at: str = ""
+    resolved_at: str = ""
+
+
 class SessionState(BaseModel):
     """Global Consistency Ledger matching schemas/session_state.schema.json."""
 
@@ -240,12 +288,14 @@ class SessionState(BaseModel):
     assignment_brief: AssignmentBrief | None = None
     rubric_items: list[RubricItem] = Field(default_factory=list)
     outline_sections: list[OutlineSection] = Field(default_factory=list)
+    draft_sections: list[DraftSectionMeta] = Field(default_factory=list)
     symbol_table: list[SymbolEntry] = Field(default_factory=list)
     terminology_ledger: list[TerminologyEntry] = Field(default_factory=list)
     figure_table_registry: list[FigureTableEntry] = Field(default_factory=list)
     verified_references: list[VerifiedReference] = Field(default_factory=list)
     placeholders: list[PlaceholderItem] = Field(default_factory=list)
     audit_gates: list[AuditGate] = Field(default_factory=list)
+    review_issues: list[ReviewIssue] = Field(default_factory=list)
     cli_threads: dict[str, str] = Field(default_factory=dict)
 
     @model_validator(mode="after")
@@ -508,9 +558,127 @@ class SessionState(BaseModel):
             order = ("logic", "evidence_refs", "narrative_deai", "format_consistency")
             self.audit_gates = [by_gid[gid] for gid in order if gid in by_gid]
 
+        if isinstance(patch.get("review_issues_replace_open"), list):
+            self.upsert_review_issues(patch["review_issues_replace_open"], replace_open=True)
+        elif isinstance(patch.get("review_issues_upsert"), list):
+            self.upsert_review_issues(patch["review_issues_upsert"], replace_open=False)
+        elif isinstance(patch.get("review_issues"), list):
+            self.upsert_review_issues(patch["review_issues"], replace_open=False)
+
+    def upsert_review_issues(
+        self,
+        items: list[Any],
+        *,
+        replace_open: bool = False,
+        scope_section_id: str = "",
+    ) -> list[ReviewIssue]:
+        """Merge structured review issues while preserving historical human/agent decisions."""
+        now_iso = datetime.now(timezone.utc).isoformat()
+        if replace_open:
+            kept: list[ReviewIssue] = [
+                iss
+                for iss in self.review_issues
+                if iss.status != "open" or (scope_section_id and iss.section_id != scope_section_id)
+            ]
+        else:
+            kept = list(self.review_issues)
+
+        by_id: dict[str, int] = {iss.issue_id: idx for idx, iss in enumerate(kept) if iss.issue_id}
+        used_ids: set[str] = {iss.issue_id for iss in self.review_issues if iss.issue_id} | set(by_id.keys())
+        dismissed_sigs: set[tuple[str, str, str]] = {
+            (iss.dimension, iss.section_id, iss.problem.strip()[:32])
+            for iss in kept
+            if iss.status == "dismissed"
+        }
+        next_num = 1
+
+        def _alloc_id() -> str:
+            nonlocal next_num
+            while f"ISS-{next_num}" in used_ids:
+                next_num += 1
+            iid = f"ISS-{next_num}"
+            used_ids.add(iid)
+            next_num += 1
+            return iid
+
+        for raw in items:
+            raw_dict = raw.model_dump() if isinstance(raw, ReviewIssue) else dict(raw)
+            iid = str(raw_dict.get("issue_id") or "").strip()
+            if iid and iid in by_id:
+                existing = kept[by_id[iid]]
+                merged = existing.model_dump()
+                # Preserve non-open decision unless caller explicitly passes a new status
+                explicit_status = raw_dict.get("status")
+                for k, v in raw_dict.items():
+                    if v is None or (k == "status" and existing.status != "open" and explicit_status == "open" and not replace_open):
+                        continue
+                    merged[k] = v
+                if merged.get("status") != "open" and not merged.get("resolved_at"):
+                    merged["resolved_at"] = now_iso
+                kept[by_id[iid]] = ReviewIssue.model_validate(merged)
+                continue
+
+            prob = str(raw_dict.get("problem") or "").strip()
+            if not prob:
+                continue
+            dim = str(raw_dict.get("dimension") or "logic")
+            sec = str(raw_dict.get("section_id") or "")
+            if replace_open and (dim, sec, prob[:32]) in dismissed_sigs and raw_dict.get("status", "open") == "open":
+                continue
+
+            if not iid:
+                iid = _alloc_id()
+            else:
+                used_ids.add(iid)
+            raw_dict["issue_id"] = iid
+            if not raw_dict.get("created_at"):
+                raw_dict["created_at"] = now_iso
+            if raw_dict.get("status", "open") != "open" and not raw_dict.get("resolved_at"):
+                raw_dict["resolved_at"] = now_iso
+            entry = ReviewIssue.model_validate(raw_dict)
+            by_id[entry.issue_id] = len(kept)
+            kept.append(entry)
+
+        self.review_issues = kept
+        return self.review_issues
+
+    def resolve_review_issue(
+        self,
+        issue_id: str,
+        *,
+        status: ReviewIssueStatus = "accepted",
+        decision_note: str | None = None,
+    ) -> ReviewIssue | None:
+        clean_id = str(issue_id or "").strip()
+        if not clean_id:
+            return None
+        now_iso = datetime.now(timezone.utc).isoformat()
+        for iss in self.review_issues:
+            if iss.issue_id == clean_id:
+                iss.status = status
+                if decision_note is not None:
+                    iss.decision_note = decision_note.strip()
+                iss.resolved_at = "" if status == "open" else now_iso
+                return iss
+        return None
+
     def render_for_prompt(self) -> str:
-        """Compact XML-wrapped ledger for system prompt injection."""
+        """Compact XML-wrapped ledger for system prompt injection (never embeds full draft prose)."""
         payload = self.model_dump(exclude_none=True, exclude={"cli_threads"})
+        if "review_issues" in payload:
+            # Only inject currently open review issues into every turn's prompt ledger to prevent bloat
+            payload["review_issues"] = [
+                {
+                    "issue_id": i["issue_id"],
+                    "dimension": i["dimension"],
+                    "severity": i["severity"],
+                    "section_id": i["section_id"],
+                    "problem": i["problem"],
+                    "suggestion": i["suggestion"],
+                }
+                for i in payload["review_issues"]
+                if i.get("status") == "open"
+            ]
         # Keep empty collections out to save tokens when session starts
         compact = {
             k: v
@@ -559,6 +727,21 @@ class SQLiteSessionStore:
                     FOREIGN KEY (session_id) REFERENCES sessions(session_id) ON DELETE CASCADE
                 );
                 CREATE INDEX IF NOT EXISTS idx_messages_session ON messages(session_id, id);
+                CREATE TABLE IF NOT EXISTS section_drafts (
+                    id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    session_id TEXT NOT NULL,
+                    section_id TEXT NOT NULL,
+                    version INTEGER NOT NULL,
+                    title TEXT NOT NULL,
+                    content_md TEXT NOT NULL,
+                    word_count INTEGER NOT NULL DEFAULT 0,
+                    status TEXT NOT NULL DEFAULT 'drafted',
+                    change_note TEXT NOT NULL DEFAULT '',
+                    created_at TEXT NOT NULL,
+                    UNIQUE(session_id, section_id, version)
+                );
+                CREATE INDEX IF NOT EXISTS idx_section_drafts_lookup
+                    ON section_drafts(session_id, section_id, version DESC);
                 """
             )
             # Seamless migration for existing SQLite files created before multi-user scoping
@@ -631,8 +814,303 @@ class SQLiteSessionStore:
                 cur = conn.execute("DELETE FROM sessions WHERE session_id = ?", (session_id,))
             if cur.rowcount > 0:
                 conn.execute("DELETE FROM messages WHERE session_id = ?", (session_id,))
+                conn.execute("DELETE FROM section_drafts WHERE session_id = ?", (session_id,))
                 return True
         return False
+
+    def get_session_user_id(self, session_id: str) -> str:
+        with self._connect() as conn:
+            row = conn.execute(
+                "SELECT user_id FROM sessions WHERE session_id = ?",
+                (session_id,),
+            ).fetchone()
+        return str(row["user_id"]) if row and row["user_id"] else "local"
+
+    @staticmethod
+    def _summarize_draft_content(content_md: str, max_chars: int = 76) -> str:
+        cleaned = re.sub(r"```.*?```", " ", content_md or "", flags=re.DOTALL)
+        lines = [
+            ln.strip()
+            for ln in cleaned.splitlines()
+            if ln.strip() and not ln.lstrip().startswith("#")
+        ]
+        blob = re.sub(r"\s+", " ", " ".join(lines[:2])).strip()
+        return (blob[: max_chars - 1] + "…") if len(blob) > max_chars else blob
+
+    def save_section_draft(
+        self,
+        session_id: str,
+        section_id: str,
+        title: str,
+        content_md: str,
+        *,
+        status: DraftSectionStatus = "drafted",
+        change_note: str = "",
+        summary: str = "",
+        rubric_ids: list[str] | None = None,
+        resolved_issue_ids: list[str] | None = None,
+        user_id: str | None = None,
+    ) -> dict[str, Any]:
+        clean_sid = str(section_id or "").strip()
+        if not clean_sid:
+            raise ValueError("section_id 不能为空。")
+        state = self.get_or_create_state(session_id, user_id=user_id)
+        outline_by_id = {s.section_id: s for s in state.outline_sections}
+        resolved_title = str(title or "").strip()
+        if not resolved_title:
+            resolved_title = outline_by_id[clean_sid].title if clean_sid in outline_by_id else clean_sid
+
+        body = str(content_md or "").strip()
+        wc = estimate_academic_word_count(body)
+        now = datetime.now(timezone.utc).isoformat()
+
+        with self._connect() as conn:
+            row = conn.execute(
+                "SELECT COALESCE(MAX(version), 0) AS max_ver FROM section_drafts WHERE session_id = ? AND section_id = ?",
+                (session_id, clean_sid),
+            ).fetchone()
+            next_version = int(row["max_ver"] if row else 0) + 1
+            effective_status: DraftSectionStatus = (
+                "revised" if (next_version > 1 and status == "drafted") else status
+            )
+            conn.execute(
+                """
+                INSERT INTO section_drafts (
+                    session_id, section_id, version, title, content_md,
+                    word_count, status, change_note, created_at
+                )
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+                """,
+                (
+                    session_id,
+                    clean_sid,
+                    next_version,
+                    resolved_title,
+                    body,
+                    wc,
+                    effective_status,
+                    str(change_note or "").strip(),
+                    now,
+                ),
+            )
+
+        digest = str(summary or "").strip()[:80] or self._summarize_draft_content(body)
+        linked_rids: list[str] = list(rubric_ids or [])
+        if clean_sid in outline_by_id:
+            out_sec = outline_by_id[clean_sid]
+            for rid in out_sec.rubric_ids:
+                if rid not in linked_rids:
+                    linked_rids.append(rid)
+            for rid in linked_rids:
+                if rid not in out_sec.rubric_ids:
+                    out_sec.rubric_ids.append(rid)
+            if effective_status == "drafting":
+                out_sec.status = "in_progress"
+            elif effective_status == "revised" or next_version > 1:
+                out_sec.status = "revised"
+            else:
+                out_sec.status = "completed"
+            if digest and not out_sec.summary:
+                out_sec.summary = digest
+
+        state.sync_rubric_outline_links()
+        for r_item in state.rubric_items:
+            if clean_sid in r_item.mapped_sections or r_item.rubric_id in linked_rids:
+                if r_item.rubric_id and r_item.rubric_id not in linked_rids:
+                    linked_rids.append(r_item.rubric_id)
+                if r_item.coverage_status in ("uncovered", "planned") and wc > 0:
+                    r_item.coverage_status = "partial"
+                    r_item.covered = False
+
+        meta_entry = DraftSectionMeta(
+            section_id=clean_sid,
+            title=resolved_title,
+            version=next_version,
+            word_count=wc,
+            status=effective_status,
+            rubric_ids=linked_rids,
+            summary=digest,
+            updated_at=now,
+        )
+        existing_idx = next(
+            (idx for idx, d in enumerate(state.draft_sections) if d.section_id == clean_sid),
+            None,
+        )
+        if existing_idx is not None:
+            state.draft_sections[existing_idx] = meta_entry
+        else:
+            state.draft_sections.append(meta_entry)
+
+        # Keep draft_sections sorted in outline_sections order first
+        order_index = {s.section_id: idx for idx, s in enumerate(state.outline_sections)}
+        state.draft_sections.sort(key=lambda d: (0, order_index[d.section_id]) if d.section_id in order_index else (1, 0))
+
+        resolved_now: list[str] = []
+        if resolved_issue_ids:
+            for iid in resolved_issue_ids:
+                updated_iss = state.resolve_review_issue(
+                    str(iid),
+                    status="accepted",
+                    decision_note=change_note or f"已在章节 {clean_sid} (v{next_version}) 修改落实",
+                )
+                if updated_iss is not None:
+                    resolved_now.append(updated_iss.issue_id)
+
+        self.save_state(state, user_id=user_id)
+        return {
+            "session_id": session_id,
+            "section_id": clean_sid,
+            "title": resolved_title,
+            "version": next_version,
+            "word_count": wc,
+            "status": effective_status,
+            "change_note": str(change_note or "").strip(),
+            "summary": digest,
+            "rubric_ids": linked_rids,
+            "resolved_issue_ids": resolved_now,
+            "created_at": now,
+        }
+
+    def get_section_draft(
+        self,
+        session_id: str,
+        section_id: str,
+        version: int | None = None,
+    ) -> dict[str, Any] | None:
+        clean_sid = str(section_id or "").strip()
+        with self._connect() as conn:
+            if version is not None:
+                row = conn.execute(
+                    """
+                    SELECT section_id, version, title, content_md, word_count, status, change_note, created_at
+                    FROM section_drafts
+                    WHERE session_id = ? AND section_id = ? AND version = ?
+                    """,
+                    (session_id, clean_sid, int(version)),
+                ).fetchone()
+            else:
+                row = conn.execute(
+                    """
+                    SELECT section_id, version, title, content_md, word_count, status, change_note, created_at
+                    FROM section_drafts
+                    WHERE session_id = ? AND section_id = ?
+                    ORDER BY version DESC
+                    LIMIT 1
+                    """,
+                    (session_id, clean_sid),
+                ).fetchone()
+        return dict(row) if row is not None else None
+
+    def list_section_draft_versions(self, session_id: str, section_id: str) -> list[dict[str, Any]]:
+        clean_sid = str(section_id or "").strip()
+        with self._connect() as conn:
+            rows = conn.execute(
+                """
+                SELECT section_id, version, title, content_md, word_count, status, change_note, created_at
+                FROM section_drafts
+                WHERE session_id = ? AND section_id = ?
+                ORDER BY version DESC
+                """,
+                (session_id, clean_sid),
+            ).fetchall()
+        return [dict(r) for r in rows]
+
+    def list_latest_section_drafts(self, session_id: str) -> list[dict[str, Any]]:
+        with self._connect() as conn:
+            rows = conn.execute(
+                """
+                SELECT sd.section_id, sd.version, sd.title, sd.content_md,
+                       sd.word_count, sd.status, sd.change_note, sd.created_at
+                FROM section_drafts sd
+                INNER JOIN (
+                    SELECT section_id, MAX(version) AS max_ver
+                    FROM section_drafts
+                    WHERE session_id = ?
+                    GROUP BY section_id
+                ) latest
+                ON sd.section_id = latest.section_id AND sd.version = latest.max_ver
+                WHERE sd.session_id = ?
+                ORDER BY sd.id ASC
+                """,
+                (session_id, session_id),
+            ).fetchall()
+        items = [dict(r) for r in rows]
+        state = self.load_state(session_id)
+        if state and state.outline_sections:
+            order_index = {s.section_id: idx for idx, s in enumerate(state.outline_sections)}
+            items.sort(
+                key=lambda d: (0, order_index[d["section_id"]])
+                if d["section_id"] in order_index
+                else (1, 0)
+            )
+        return items
+
+    def assemble_full_draft_markdown(
+        self,
+        session_id: str,
+        *,
+        include_title: bool = True,
+        append_verified_references: bool = True,
+    ) -> dict[str, Any]:
+        state = self.load_state(session_id)
+        drafts = self.list_latest_section_drafts(session_id)
+        saved_ids = {d["section_id"] for d in drafts}
+
+        missing_sections: list[dict[str, str]] = []
+        if state and state.outline_sections:
+            for sec in state.outline_sections:
+                if sec.section_id not in saved_ids:
+                    missing_sections.append({"section_id": sec.section_id, "title": sec.title})
+
+        blocks: list[str] = []
+        paper_title = (state.project_meta.title.strip() if state else "")
+        first_body = drafts[0]["content_md"].lstrip() if drafts else ""
+        if include_title and paper_title and not first_body.startswith("# "):
+            blocks.append(f"# {paper_title}")
+
+        for d in drafts:
+            sec_body = str(d.get("content_md") or "").strip()
+            sec_title = str(d.get("title") or d.get("section_id") or "").strip()
+            if not sec_body:
+                continue
+            if sec_body.lstrip().startswith("#"):
+                blocks.append(sec_body)
+            else:
+                blocks.append(f"## {sec_title}\n\n{sec_body}")
+
+        combined = "\n\n".join(blocks).strip()
+        if (
+            append_verified_references
+            and combined
+            and state
+            and state.verified_references
+            and not re.search(r"(?:^|\n)#{1,3}\s*(?:\d+\s*[.、]?\s*)?(?:参考文献|References)\b", combined, re.IGNORECASE)
+        ):
+            ref_lines = [
+                f"[{r.ref_index}] {r.formatted_citation}"
+                for r in sorted(state.verified_references, key=lambda x: x.ref_index)
+            ]
+            combined = combined + "\n\n## 参考文献\n\n" + "\n".join(ref_lines)
+
+        total_wc = estimate_academic_word_count(combined) if combined else 0
+        return {
+            "session_id": session_id,
+            "markdown": combined,
+            "total_word_count": total_wc,
+            "section_count": len(drafts),
+            "sections": [
+                {
+                    "section_id": d["section_id"],
+                    "title": d["title"],
+                    "version": d["version"],
+                    "word_count": d["word_count"],
+                    "status": d["status"],
+                    "updated_at": d["created_at"],
+                }
+                for d in drafts
+            ],
+            "missing_outline_sections": missing_sections,
+        }
 
     def append_message(self, session_id: str, message: dict[str, Any]) -> None:
         now = datetime.now(timezone.utc).isoformat()

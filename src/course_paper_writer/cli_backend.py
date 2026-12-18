@@ -59,6 +59,10 @@ _READ_ONLY_MCP_TOOLS: tuple[str, ...] = (
     "verify_references",
     "profile_dataset",
     "web_search",
+    "save_section_draft",
+    "read_section_draft",
+    "run_independent_review",
+    "resolve_review_issue",
 )
 
 _ALL_MCP_TOOLS: tuple[str, ...] = (
@@ -1336,20 +1340,27 @@ def build_cli_turn_prompt(
     uploaded_files: list[str],
     is_resume: bool,
     tool_bridge_mode: Literal["mcp", "workspace_cli"] = "mcp",
+    user_profile: dict[str, Any] | None = None,
+    active_memories: list[dict[str, Any]] | None = None,
 ) -> str:
     """Assemble either the initial full coursework brief or a compact resume delta for a CLI turn."""
     uploads_dir = (settings.uploads_dir / state.session_id).resolve()
     exports_dir = (settings.exports_dir / state.session_id).resolve()
 
     if not is_resume:
-        system_prompt = prompts.build_system_prompt(state, uploaded_files=uploaded_files)
+        system_prompt = prompts.build_system_prompt(
+            state,
+            uploaded_files=uploaded_files,
+            user_profile=user_profile,
+            active_memories=active_memories,
+        )
         if tool_bridge_mode == "workspace_cli":
             bridge_cmd = ".\\cpw_tool.cmd" if sys.platform == "win32" else "./cpw_tool.sh"
             cli_addendum = (
                 "# Local Official CLI Mode Instructions（桌面端官方豆包 CLI 协作约定）\n"
                 f"- 当前会话工作区为独立隔离目录；所有课程领域专属工具已通过工作区脚本 `{bridge_cmd}` 桥接（详细用法见本目录 `AGENTS.md`）："
                 "`load_skill`、`update_session_state`、`parse_assignment_brief`、`file_parser`、`academic_search`、`textbook_search`、`verify_references`、"
-                "`profile_dataset`、`web_search`、`python_sandbox`、`document_exporter`、`export_defense_pptx`。\n"
+                "`profile_dataset`、`web_search`、`save_section_draft`、`read_section_draft`、`run_independent_review`、`resolve_review_issue`、`python_sandbox`、`document_exporter`、`export_defense_pptx`。\n"
                 f"- **优先通过 `{bridge_cmd} --call-tool <工具名> --args-file <json文件>`（或 `--args-json`）调用上述工具**"
                 "同步全局一致性账本（`update_session_state`）、加载专项写作规范（`load_skill`）、"
                 "检索并核验真实文献（`academic_search` / `verify_references`）、剖析数据与导出 Word/LaTeX/PPTX"
@@ -1363,7 +1374,7 @@ def build_cli_turn_prompt(
                 "# Local Official CLI Mode Instructions（桌面端官方 CLI 协作约定）\n"
                 f"- 当前会话工作区为独立隔离目录；所有课程领域专属工具已通过 `{MCP_SERVER_NAME}` MCP 服务器挂载："
                 "`load_skill`、`update_session_state`、`parse_assignment_brief`、`file_parser`、`academic_search`、`textbook_search`、`verify_references`、"
-                "`profile_dataset`、`web_search`、`python_sandbox`、`document_exporter`、`export_defense_pptx`。\n"
+                "`profile_dataset`、`web_search`、`save_section_draft`、`read_section_draft`、`run_independent_review`、`resolve_review_issue`、`python_sandbox`、`document_exporter`、`export_defense_pptx`。\n"
                 "- **优先调用上述 MCP 工具**同步全局一致性账本（`update_session_state`）、加载专项写作规范（`load_skill`）、"
                 "检索并核验真实文献（`academic_search` / `verify_references`）、剖析数据与导出 Word/LaTeX/PPTX"
                 f"（导出目录：`{exports_dir}`；已上传课程资料目录：`{uploads_dir}`）。\n"
@@ -1393,6 +1404,25 @@ def build_cli_turn_prompt(
         if folded_skills:
             scope_line += f"；已自动折叠非本阶段长文 [{', '.join(folded_skills)}]（核心红线仍生效，如需重温完整细则可调 load_skill）"
         parts.append(scope_line)
+    if state.draft_sections:
+        total_draft_words = sum(d.word_count for d in state.draft_sections)
+        parts.append(
+            f"章节草稿库同步：已保存 {len(state.draft_sections)} 个章节（共约 {total_draft_words} 字）；"
+            "改写前先调 `read_section_draft`，写完/改完立即调 `save_section_draft` 落盘，导出可传 `use_saved_drafts=true`。"
+        )
+    elif state.stage == "drafting":
+        parts.append("章节草稿提醒：分章撰写完成每一章后，必须调用 `save_section_draft` 将正文持久化保存。")
+    open_rev_cnt = sum(1 for i in state.review_issues if i.status == "open")
+    if open_rev_cnt > 0:
+        parts.append(f"审校建议同步：当前仍有 {open_rev_cnt} 条未处理审校建议，按建议改完后请用 `resolve_review_issue` 或 `save_section_draft(resolved_issue_ids=[...])` 标记闭环。")
+    if state.stage in ("drafting", "auditing") and active_memories:
+        mem_snippets = [
+            str(m.get("pattern_summary") or "").strip()
+            for m in active_memories[:5]
+            if isinstance(m, dict) and str(m.get("pattern_summary") or "").strip()
+        ]
+        if mem_snippets:
+            parts.append("该学生历史写作高频易错点提醒（撰写与审校时请主动规避）：" + " | ".join(mem_snippets))
     if uploaded_files:
         parts.append("当前已上传文件：" + ", ".join(uploaded_files))
     elif state.stage == "intake":
@@ -1676,7 +1706,11 @@ def prepare_doubao_workspace(
         "6. `profile_dataset`：`{\"file_path\": \"data.csv\", \"group_by\": \"可选分组列\"}`（画数据图前必先调用）\n"
         "7. `web_search`：`{\"query\": \"标准/文档关键词\", \"category\": \"standard|tech_docs|datasheet|public_data|general\", \"max_results\": 5}`\n"
         "8. `python_sandbox`：`{\"code\": \"完整Python脚本\", \"purpose\": \"statistics|uncertainty|curve_fitting|plotting|diagram|algorithm_check\", \"input_files\": [], \"timeout_sec\": 30}`\n"
-        "9. `document_exporter`：`{\"source_markdown\": \"终稿.md或全文Markdown\", \"target_format\": \"docx|tex|pdf\", \"output_path\": \"论文终稿.docx\", \"citation_style\": \"gbt7714\", \"overwrite_confirmed\": false}`\n"
+        "8b. `save_section_draft`：`{\"section_id\": \"sec1\", \"title\": \"1 引言\", \"content_md\": \"本章完整Markdown\", \"status\": \"drafted|revised\", \"change_note\": \"初稿落盘\", \"resolved_issue_ids\": [\"ISS-1\"]}`（写完或改完每章必调落盘）\n"
+        "8c. `read_section_draft`：`{\"section_id\": \"sec1或*\", \"version\": 1, \"assemble_full\": false}`（改写已有章节前先读取最新底稿）\n"
+        "8d. `run_independent_review`：`{\"section_id\": \"可选单章ID\", \"replace_open\": true, \"issues\": [{\"dimension\": \"logic|evidence_refs|narrative_deai|format_consistency|rubric_gap\", \"severity\": \"critical|major|minor\", \"section_id\": \"sec2\", \"problem\": \"问题描述\", \"suggestion\": \"修改建议\"}]}`（终审时写入结构化审校建议）\n"
+        "8e. `resolve_review_issue`：`{\"issue_id\": \"ISS-1\", \"status\": \"accepted\", \"decision_note\": \"已完成修改\"}`\n"
+        "9. `document_exporter`：`{\"use_saved_drafts\": true, \"source_markdown\": \"可选：未用草稿库时传全文Markdown\", \"target_format\": \"docx|tex|pdf\", \"output_path\": \"论文终稿.docx\", \"citation_style\": \"gbt7714\", \"overwrite_confirmed\": false}`\n"
         "   - 内置导出器已原生支持 Markdown 图片嵌入、学术三线表、块级 LaTeX 公式（300 DPI 高清渲染）与行内公式上下标，无需手写额外 docx 脚本。\n"
         "10. `export_defense_pptx`：`{\"deck_title\": \"答辩标题\", \"subtitle\": \"副标题\", \"output_path\": \"defense_slides.pptx\", \"slides\": [{\"title\": \"结论式标题\", \"layout\": \"claim_led|figure_dominant|comparison|process|summary\", \"bullets\": [...], \"speaker_notes\": \"...\"}]}`\n\n"
         "## 三、绘前「风格与颜色搭配选项卡 + AI 智能推荐」硬规范\n"
@@ -2244,9 +2278,20 @@ class CLIAgentRunner:
         prompts: PromptManager,
         store: SQLiteSessionStore,
     ) -> None:
+        from course_paper_writer.profile_store import ProfileStore
+
         self.settings = settings
         self.prompts = prompts
         self.store = store
+        self.profiles = ProfileStore(settings.db_path)
+
+    def _resolve_profile_context(self, state: SessionState) -> tuple[dict[str, Any] | None, list[dict[str, Any]]]:
+        uid = self.store.get_session_user_id(state.session_id)
+        return self.profiles.get_prompt_context(
+            uid,
+            discipline=state.project_meta.discipline,
+            stage=state.stage,
+        )
 
     async def run_turn(
         self,
@@ -2332,6 +2377,7 @@ class CLIAgentRunner:
         workspace.mkdir(parents=True, exist_ok=True)
         prior_thread = None if _retry_fresh else (state.cli_threads.get("codex") or None)
 
+        u_prof, act_mems = self._resolve_profile_context(state)
         prompt = build_cli_turn_prompt(
             prompts=self.prompts,
             settings=self.settings,
@@ -2339,6 +2385,8 @@ class CLIAgentRunner:
             user_message=user_message,
             uploaded_files=uploaded_files,
             is_resume=bool(prior_thread),
+            user_profile=u_prof,
+            active_memories=act_mems,
         )
         argv = build_codex_exec_argv(
             cmd_prefix=cmd_prefix,
@@ -2427,6 +2475,7 @@ class CLIAgentRunner:
         )
         prior_conv = None if _retry_fresh else (state.cli_threads.get("antigravity") or None)
 
+        u_prof, act_mems = self._resolve_profile_context(state)
         prompt = build_cli_turn_prompt(
             prompts=self.prompts,
             settings=self.settings,
@@ -2434,6 +2483,8 @@ class CLIAgentRunner:
             user_message=user_message,
             uploaded_files=uploaded_files,
             is_resume=bool(prior_conv),
+            user_profile=u_prof,
+            active_memories=act_mems,
         )
         argv = build_antigravity_exec_argv(
             cmd_prefix=cmd_prefix,
@@ -2523,6 +2574,7 @@ class CLIAgentRunner:
         )
         prior_sid = None if _retry_fresh else (state.cli_threads.get("doubao") or None)
 
+        u_prof, act_mems = self._resolve_profile_context(state)
         prompt = build_cli_turn_prompt(
             prompts=self.prompts,
             settings=self.settings,
@@ -2531,6 +2583,8 @@ class CLIAgentRunner:
             uploaded_files=uploaded_files,
             is_resume=bool(prior_sid),
             tool_bridge_mode="workspace_cli",
+            user_profile=u_prof,
+            active_memories=act_mems,
         )
         argv = build_doubao_exec_argv(
             cmd_prefix=cmd_prefix,

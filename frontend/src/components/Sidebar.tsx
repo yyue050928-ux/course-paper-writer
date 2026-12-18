@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState } from "react";
 import {
+  BookMarked,
   Check,
   FileText,
   Gauge,
@@ -50,6 +51,8 @@ interface Props {
   onDeleteSession: (id: string) => void;
   onUploadFiles: (files: FileList | File[]) => void;
   onOpenSettings?: () => void;
+  onOpenProfile?: () => void;
+  academicMajor?: string;
 }
 
 const DOT_COLORS: Record<string, string> = {
@@ -85,6 +88,8 @@ export function Sidebar({
   onDeleteSession,
   onUploadFiles,
   onOpenSettings,
+  onOpenProfile,
+  academicMajor,
 }: Props) {
   const fileInputRef = useRef<HTMLInputElement | null>(null);
   const renameInputRef = useRef<HTMLInputElement | null>(null);
@@ -411,6 +416,26 @@ export function Sidebar({
 
           return (
             <div className="mb-2.5 space-y-1.5">
+              {onOpenProfile && (
+                <button
+                  type="button"
+                  data-testid="open-academic-profile-btn"
+                  onClick={onOpenProfile}
+                  className="flex w-full items-center justify-between rounded-xl border border-stone-200/85 bg-white/85 px-3 py-2 text-left text-[11px] transition hover:border-claude-300 hover:bg-claude-50/50"
+                >
+                  <span className="flex min-w-0 items-center gap-2">
+                    <BookMarked className="h-3.5 w-3.5 shrink-0 text-claude-600" />
+                    <span className="truncate font-medium text-stone-700">
+                      我的写作档案
+                      {academicMajor ? ` · ${academicMajor}` : ""}
+                    </span>
+                  </span>
+                  <span className="ml-1 shrink-0 rounded-full bg-claude-50 px-1.5 py-0.5 text-[10px] font-medium text-claude-600">
+                    习惯与避坑
+                  </span>
+                </button>
+              )}
+
               <button
                 type="button"
                 onClick={onOpenSettings}

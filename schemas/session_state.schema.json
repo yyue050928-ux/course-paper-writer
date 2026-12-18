@@ -199,6 +199,33 @@
       },
       "default": []
     },
+    "draft_sections": {
+      "type": "array",
+      "description": "已落盘章节草稿的轻量元数据索引（正文与历史版本存储在 SQLite section_drafts 表中，不塞入每轮提示词）。",
+      "items": {
+        "type": "object",
+        "required": ["section_id", "title"],
+        "properties": {
+          "section_id": { "type": "string" },
+          "title": { "type": "string" },
+          "version": { "type": "integer", "minimum": 1, "default": 1 },
+          "word_count": { "type": "integer", "minimum": 0, "default": 0 },
+          "status": {
+            "type": "string",
+            "enum": ["drafting", "drafted", "revised", "approved"],
+            "default": "drafted"
+          },
+          "rubric_ids": {
+            "type": "array",
+            "items": { "type": "string" },
+            "default": []
+          },
+          "summary": { "type": "string", "default": "" },
+          "updated_at": { "type": "string", "default": "" }
+        }
+      },
+      "default": []
+    },
     "symbol_table": {
       "type": "array",
       "description": "全篇统一的数学变量、物理量及缩写符号定义表。",
@@ -301,6 +328,44 @@
           "section_id": { "type": "string" },
           "description": { "type": "string" },
           "resolved": { "type": "boolean", "default": false }
+        }
+      },
+      "default": []
+    },
+    "review_issues": {
+      "type": "array",
+      "description": "结构化审校建议与学生处理决策痕迹账本。",
+      "items": {
+        "type": "object",
+        "required": ["issue_id", "dimension", "problem"],
+        "properties": {
+          "issue_id": { "type": "string" },
+          "dimension": {
+            "type": "string",
+            "enum": ["logic", "evidence_refs", "narrative_deai", "format_consistency", "rubric_gap"]
+          },
+          "severity": {
+            "type": "string",
+            "enum": ["critical", "major", "minor"],
+            "default": "major"
+          },
+          "section_id": { "type": "string", "default": "" },
+          "quote": { "type": "string", "default": "" },
+          "problem": { "type": "string" },
+          "suggestion": { "type": "string", "default": "" },
+          "status": {
+            "type": "string",
+            "enum": ["open", "accepted", "user_edited", "dismissed"],
+            "default": "open"
+          },
+          "decision_note": { "type": "string", "default": "" },
+          "source": {
+            "type": "string",
+            "enum": ["isolated_reviewer", "active_agent", "user"],
+            "default": "isolated_reviewer"
+          },
+          "created_at": { "type": "string", "default": "" },
+          "resolved_at": { "type": "string", "default": "" }
         }
       },
       "default": []

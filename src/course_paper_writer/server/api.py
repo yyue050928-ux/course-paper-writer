@@ -235,6 +235,74 @@ class BriefUpdateBody(BaseModel):
     confirmed_by_user: bool | None = None
 
 
+class DraftSaveBody(BaseModel):
+    title: str = Field(default="", max_length=300)
+    content_md: str = Field(default="", max_length=150_000)
+    status: Literal["drafting", "drafted", "revised", "approved"] = "revised"
+    change_note: str = Field(default="手动编辑保存", max_length=300)
+    restore_version: int | None = Field(default=None, ge=1)
+
+
+class ReviewRunBody(BaseModel):
+    section_id: str = Field(default="", max_length=120)
+    source_markdown: str = Field(default="", max_length=180_000)
+    replace_open: bool = True
+
+
+class ReviewIssuePatchBody(BaseModel):
+    status: Literal["open", "accepted", "user_edited", "dismissed"]
+    decision_note: str = Field(default="", max_length=500)
+
+
+class AcademicProfileBody(BaseModel):
+    major: str | None = Field(default=None, max_length=120)
+    grade_level: str | None = Field(default=None, max_length=60)
+    preferred_discipline: str | None = Field(default=None, max_length=40)
+    default_citation_style: CitationStyle | None = None
+    writing_style_notes: str | None = Field(default=None, max_length=600)
+    school_template_notes: str | None = Field(default=None, max_length=600)
+    memory_auto_collect: bool | None = None
+
+
+class WritingMemoryCreateBody(BaseModel):
+    pattern_summary: str = Field(min_length=1, max_length=160)
+    discipline: Literal[
+        "general",
+        "engineering",
+        "science",
+        "econ_mgmt",
+        "humanities",
+        "medical_interdisciplinary",
+    ] = "general"
+    dimension: Literal[
+        "logic",
+        "evidence_refs",
+        "narrative_deai",
+        "format_consistency",
+        "rubric_gap",
+    ] = "logic"
+
+
+class WritingMemoryPatchBody(BaseModel):
+    pattern_summary: str | None = Field(default=None, max_length=160)
+    discipline: Literal[
+        "general",
+        "engineering",
+        "science",
+        "econ_mgmt",
+        "humanities",
+        "medical_interdisciplinary",
+    ] | None = None
+    dimension: Literal[
+        "logic",
+        "evidence_refs",
+        "narrative_deai",
+        "format_consistency",
+        "rubric_gap",
+    ] | None = None
+    status: Literal["active", "observing", "muted"] | None = None
+
+
 def _sse_pack(event: str, data: dict[str, Any]) -> str:
     return f"event: {event}\ndata: {json.dumps(data, ensure_ascii=False)}\n\n"
 
@@ -312,6 +380,9 @@ def create_app(
 
     auth_store = AuthStore(cfg.db_path)
     session_store = SQLiteSessionStore(cfg.db_path)
+    from course_paper_writer.profile_store import ProfileStore
+
+    profile_store = ProfileStore(cfg.db_path)
     approvals = ApprovalRegistry()
     session_policies: dict[str, ApprovalPolicy] = {}
     api_models_cache: dict[str, tuple[float, list[dict[str, Any]], str, str]] = {}
@@ -835,6 +906,90 @@ def create_app(
         except Exception as exc:
             return {"ok": False, "message": f"连接失败：{exc}"}
 
+    # === Student Academic Profile & Traceable Writing Memories ===
+    @app.get("/api/profile")
+    async def get_academic_profile(user: UserRecord = Depends(get_current_user)) -> dict[str, Any]:
+        return {
+            "profile": profile_store.get_profile(user.user_id),
+            "memories": profile_store.list_memories(user.user_id),
+        }
+
+    @app.put("/api/profile")
+    async def update_academic_profile(
+        body: AcademicProfileBody,
+        user: UserRecord = Depends(get_current_user),
+    ) -> dict[str, Any]:
+        updated = profile_store.save_profile(
+            user.user_id,
+            major=body.major,
+            grade_level=body.grade_level,
+            preferred_discipline=body.preferred_discipline,
+            default_citation_style=body.default_citation_style,
+            writing_style_notes=body.writing_style_notes,
+            school_template_notes=body.school_template_notes,
+            memory_auto_collect=body.memory_auto_collect,
+        )
+        return {
+            "ok": True,
+            "profile": updated,
+            "memories": profile_store.list_memories(user.user_id),
+        }
+
+    @app.post("/api/profile/memories")
+    async def create_writing_memory(
+        body: WritingMemoryCreateBody,
+        user: UserRecord = Depends(get_current_user),
+    ) -> dict[str, Any]:
+        try:
+            mem = profile_store.create_manual_memory(
+                user.user_id,
+                pattern_summary=body.pattern_summary,
+                discipline=body.discipline,
+                dimension=body.dimension,
+            )
+        except ValueError as exc:
+            raise HTTPException(status_code=422, detail=str(exc)) from exc
+        return {
+            "ok": True,
+            "memory": mem,
+            "memories": profile_store.list_memories(user.user_id),
+        }
+
+    @app.patch("/api/profile/memories/{memory_id}")
+    async def patch_writing_memory(
+        memory_id: str,
+        body: WritingMemoryPatchBody,
+        user: UserRecord = Depends(get_current_user),
+    ) -> dict[str, Any]:
+        updated = profile_store.update_memory(
+            user.user_id,
+            memory_id,
+            pattern_summary=body.pattern_summary,
+            discipline=body.discipline,
+            dimension=body.dimension,
+            status=body.status,
+        )
+        if updated is None:
+            raise HTTPException(status_code=404, detail="未找到该易错点记录或无权修改。")
+        return {
+            "ok": True,
+            "memory": updated,
+            "memories": profile_store.list_memories(user.user_id),
+        }
+
+    @app.delete("/api/profile/memories/{memory_id}")
+    async def delete_writing_memory(
+        memory_id: str,
+        user: UserRecord = Depends(get_current_user),
+    ) -> dict[str, Any]:
+        deleted = profile_store.delete_memory(user.user_id, memory_id)
+        if not deleted:
+            raise HTTPException(status_code=404, detail="未找到该易错点记录或无权删除。")
+        return {
+            "ok": True,
+            "memories": profile_store.list_memories(user.user_id),
+        }
+
     # === Sessions ===
     @app.get("/api/sessions")
     async def list_sessions(user: UserRecord = Depends(get_current_user)) -> dict[str, Any]:
@@ -846,14 +1001,33 @@ def create_app(
         user: UserRecord = Depends(get_current_user),
     ) -> dict[str, Any]:
         state = session_store.get_or_create_state(user_id=user.user_id)
+        prof = profile_store.get_profile(user.user_id)
+        dirty = False
+        if prof.get("has_custom_profile"):
+            if prof.get("major") and not state.project_meta.major:
+                state.project_meta.major = str(prof["major"])
+                dirty = True
+            pref_cit = str(prof.get("default_citation_style") or "")
+            if pref_cit in ("gbt7714", "apa", "ieee") and state.project_meta.citation_style != pref_cit:
+                state.project_meta.citation_style = pref_cit  # type: ignore[assignment]
+                dirty = True
+            pref_disc = str(prof.get("preferred_discipline") or "")
+            if pref_disc and not (body and body.discipline):
+                state.project_meta.discipline = pref_disc  # type: ignore[assignment]
+                state.project_meta.discipline_confirmed = False
+                dirty = True
         if body:
             if body.course_name:
                 state.project_meta.course_name = body.course_name.strip()
+                dirty = True
             if body.discipline:
                 state.project_meta.discipline = body.discipline
                 state.project_meta.discipline_confirmed = body.discipline_confirmed or True
+                dirty = True
             if body.scenario:
                 state.mark_skill_loaded(body.scenario)
+                dirty = True
+        if dirty:
             session_store.save_state(state, user_id=user.user_id)
         policy = get_policy(state.session_id)
         return {
@@ -1065,6 +1239,177 @@ def create_app(
 
         session_store.save_state(state, user_id=user.user_id)
         return {"ok": True, "state": state.model_dump()}
+
+    # === Section Drafts & Structured Review Loop ===
+    @app.get("/api/sessions/{session_id}/drafts")
+    async def list_session_drafts(
+        session_id: str,
+        user: UserRecord = Depends(get_current_user),
+    ) -> dict[str, Any]:
+        state = session_store.load_state(session_id, user_id=user.user_id)
+        if state is None:
+            raise HTTPException(status_code=404, detail="会话不存在或无权访问。")
+        drafts = session_store.list_latest_section_drafts(session_id)
+        saved_ids = {d["section_id"] for d in drafts}
+        missing = [
+            {"section_id": s.section_id, "title": s.title, "target_words": s.target_words}
+            for s in state.outline_sections
+            if s.section_id not in saved_ids
+        ]
+        return {
+            "ok": True,
+            "drafts": drafts,
+            "total_word_count": sum(int(d.get("word_count") or 0) for d in drafts),
+            "section_count": len(drafts),
+            "missing_outline_sections": missing,
+        }
+
+    @app.post("/api/sessions/{session_id}/drafts/assemble")
+    async def assemble_session_drafts(
+        session_id: str,
+        user: UserRecord = Depends(get_current_user),
+    ) -> dict[str, Any]:
+        from course_paper_writer.tools.exporter import run_export_preflight
+
+        state = session_store.load_state(session_id, user_id=user.user_id)
+        if state is None:
+            raise HTTPException(status_code=404, detail="会话不存在或无权访问。")
+        assembled = session_store.assemble_full_draft_markdown(session_id)
+        md = str(assembled.get("markdown") or "")
+        preflight = run_export_preflight(md, "docx", state=state) if md else []
+        return {
+            "ok": True,
+            **assembled,
+            "preflight_warnings": preflight,
+        }
+
+    @app.get("/api/sessions/{session_id}/drafts/{section_id}")
+    async def get_session_draft_detail(
+        session_id: str,
+        section_id: str,
+        version: int | None = Query(default=None, ge=1),
+        user: UserRecord = Depends(get_current_user),
+    ) -> dict[str, Any]:
+        state = session_store.load_state(session_id, user_id=user.user_id)
+        if state is None:
+            raise HTTPException(status_code=404, detail="会话不存在或无权访问。")
+        draft = session_store.get_section_draft(session_id, section_id, version=version)
+        if draft is None:
+            raise HTTPException(status_code=404, detail="未找到该章节的已保存草稿。")
+        versions = session_store.list_section_draft_versions(session_id, section_id)
+        return {
+            "ok": True,
+            "draft": draft,
+            "versions": versions,
+        }
+
+    @app.put("/api/sessions/{session_id}/drafts/{section_id}")
+    async def save_or_restore_session_draft(
+        session_id: str,
+        section_id: str,
+        body: DraftSaveBody,
+        user: UserRecord = Depends(get_current_user),
+    ) -> dict[str, Any]:
+        state = session_store.load_state(session_id, user_id=user.user_id)
+        if state is None:
+            raise HTTPException(status_code=404, detail="会话不存在或无权访问。")
+
+        content_md = body.content_md
+        title = body.title.strip()
+        note = body.change_note.strip() or "手动编辑保存"
+        if body.restore_version is not None:
+            target_ver = session_store.get_section_draft(session_id, section_id, version=body.restore_version)
+            if target_ver is None:
+                raise HTTPException(status_code=404, detail=f"历史版本 v{body.restore_version} 不存在。")
+            content_md = str(target_ver["content_md"])
+            if not title:
+                title = str(target_ver["title"])
+            note = f"从历史版本 v{body.restore_version} 恢复"
+
+        if not content_md.strip():
+            raise HTTPException(status_code=422, detail="草稿正文内容不能为空。")
+
+        saved = session_store.save_section_draft(
+            session_id,
+            section_id=section_id,
+            title=title,
+            content_md=content_md,
+            status=body.status,
+            change_note=note,
+            user_id=user.user_id,
+        )
+        fresh_state = session_store.load_state(session_id, user_id=user.user_id) or state
+        versions = session_store.list_section_draft_versions(session_id, section_id)
+        latest_draft = session_store.get_section_draft(session_id, section_id)
+        return {
+            "ok": True,
+            "saved": saved,
+            "draft": latest_draft,
+            "versions": versions,
+            "state": fresh_state.model_dump(),
+        }
+
+    @app.post("/api/sessions/{session_id}/review/run")
+    async def trigger_session_review(
+        session_id: str,
+        body: ReviewRunBody | None = None,
+        user: UserRecord = Depends(get_current_user),
+    ) -> dict[str, Any]:
+        from course_paper_writer.prompts import PromptManager
+        from course_paper_writer.tools.isolated_reviewer import run_isolated_review
+
+        state = session_store.load_state(session_id, user_id=user.user_id)
+        if state is None:
+            raise HTTPException(status_code=404, detail="会话不存在或无权访问。")
+        effective_cfg, _ = resolve_user_cfg(user)
+        req = body or ReviewRunBody()
+        injected_client = llm_client_factory() if llm_client_factory is not None else None
+        res = await run_isolated_review(
+            state=state,
+            store=session_store,
+            prompts=PromptManager(effective_cfg),
+            settings=effective_cfg,
+            source_markdown=req.source_markdown,
+            section_id=req.section_id,
+            replace_open=req.replace_open,
+            llm_client=injected_client,
+        )
+        session_store.save_state(state, user_id=user.user_id)
+        return {
+            **res,
+            "state": state.model_dump(),
+        }
+
+    @app.patch("/api/sessions/{session_id}/review-issues/{issue_id}")
+    async def patch_session_review_issue(
+        session_id: str,
+        issue_id: str,
+        body: ReviewIssuePatchBody,
+        user: UserRecord = Depends(get_current_user),
+    ) -> dict[str, Any]:
+        from course_paper_writer.tools.isolated_reviewer import sync_audit_gates_from_issues
+
+        state = session_store.load_state(session_id, user_id=user.user_id)
+        if state is None:
+            raise HTTPException(status_code=404, detail="会话不存在或无权访问。")
+        updated = state.resolve_review_issue(
+            issue_id,
+            status=body.status,
+            decision_note=body.decision_note,
+        )
+        if updated is None:
+            raise HTTPException(status_code=404, detail=f"未找到审校建议 `{issue_id}`。")
+        sync_audit_gates_from_issues(state)
+        session_store.save_state(state, user_id=user.user_id)
+        recorded_mem = None
+        if updated.status in ("accepted", "user_edited"):
+            recorded_mem = profile_store.record_memory_from_review_decision(user.user_id, state, updated)
+        return {
+            "ok": True,
+            "issue": updated.model_dump(),
+            "recorded_memory": recorded_mem,
+            "state": state.model_dump(),
+        }
 
     # === File Uploads & Artifacts ===
     @app.post("/api/sessions/{session_id}/files")

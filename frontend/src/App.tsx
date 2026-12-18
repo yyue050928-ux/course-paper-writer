@@ -41,6 +41,7 @@ import {
   type ReasoningEffort,
 } from "./components/ReasoningEffortSlider";
 import type {
+  AcademicProfile,
   ApprovalMode,
   ArtifactItem,
   AssignmentBrief,
@@ -160,7 +161,8 @@ export default function App() {
   const [loadingModels, setLoadingModels] = useState(false);
   const [switchingModel, setSwitchingModel] = useState(false);
   const [showSettings, setShowSettings] = useState(false);
-  const [settingsInitialTab, setSettingsInitialTab] = useState<"api" | "cli" | undefined>(undefined);
+  const [settingsInitialTab, setSettingsInitialTab] = useState<"api" | "cli" | "profile" | undefined>(undefined);
+  const [academicProfile, setAcademicProfile] = useState<AcademicProfile | null>(null);
   const [cliQuotas, setCliQuotas] = useState<
     Record<"codex_cli" | "antigravity_cli" | "doubao_cli", CLIQuotaInfo> | null
   >(null);
@@ -376,10 +378,14 @@ export default function App() {
     if (!user) return;
     (async () => {
       try {
-        const [list, settings] = await Promise.all([
+        const [list, settings, profRes] = await Promise.all([
           refreshSessions(),
           api.getSettings().catch(() => null),
+          api.getProfile().catch(() => null),
         ]);
+        if (profRes?.profile) {
+          setAcademicProfile(profRes.profile);
+        }
         if (settings) {
           setModelSettings(settings);
           if (
@@ -1106,9 +1112,14 @@ export default function App() {
               setSettingsInitialTab(undefined);
               setShowSettings(true);
             }}
+            onOpenProfile={() => {
+              setSettingsInitialTab("profile");
+              setShowSettings(true);
+            }}
+            academicMajor={academicProfile?.major || ""}
           />
 
-      {/* In-App Model & API Settings Modal */}
+      {/* In-App Model & API Settings + Academic Profile Modal */}
       <SettingsModal
         open={showSettings}
         initialSettings={modelSettings}
@@ -1116,6 +1127,8 @@ export default function App() {
         cliQuotas={cliQuotas}
         loadingCliQuotas={loadingCliQuotas}
         onRefreshCliQuotas={refreshCliQuotas}
+        onProfileUpdated={(prof) => setAcademicProfile(prof)}
+        onNotify={(msg) => notify(msg)}
         onClose={() => {
           setShowSettings(false);
           setSettingsInitialTab(undefined);
@@ -1287,6 +1300,11 @@ export default function App() {
               assignmentBrief={sessionState?.assignment_brief}
               rubricItems={sessionState?.rubric_items}
               parsingBrief={parsingBrief}
+              prefilledFromProfile={Boolean(
+                academicProfile?.preferred_discipline &&
+                  !sessionState?.project_meta.discipline_confirmed &&
+                  sessionState?.project_meta.discipline === academicProfile.preferred_discipline
+              )}
               onStepChange={(nextStep) => setOnboardingStep(nextStep)}
               onSelectDiscipline={(disc) => void handleOnboardingSelectDiscipline(disc)}
               onSelectStarterCard={handleSelectStarterCard}
@@ -1628,6 +1646,8 @@ export default function App() {
               onCitationStyleChange={(style) => void handleCitationStyleChange(style)}
               onUpdateBrief={(payload) => handleUpdateBrief(payload)}
               onParseBriefText={(txt) => handleInspectorParseBriefText(txt)}
+              onStateSync={(next) => setSessionState(next)}
+              onNotify={(msg) => notify(msg)}
               savingBrief={savingBrief || parsingBrief}
               onClose={() => setShowInspector(false)}
               reserveTitleBar={desktopWin.frameless}

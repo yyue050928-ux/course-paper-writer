@@ -280,6 +280,125 @@ export interface AuditGate {
   notes?: string;
 }
 
+export type DraftSectionStatus = "drafting" | "drafted" | "revised" | "approved";
+
+export interface DraftSectionMeta {
+  section_id: string;
+  title: string;
+  version: number;
+  word_count: number;
+  status: DraftSectionStatus;
+  rubric_ids?: string[];
+  summary?: string;
+  updated_at?: string;
+}
+
+export interface SectionDraftRecord {
+  section_id: string;
+  version: number;
+  title: string;
+  content_md: string;
+  word_count: number;
+  status: DraftSectionStatus;
+  change_note: string;
+  created_at: string;
+}
+
+export type ReviewDimension =
+  | "logic"
+  | "evidence_refs"
+  | "narrative_deai"
+  | "format_consistency"
+  | "rubric_gap";
+
+export type ReviewSeverity = "critical" | "major" | "minor";
+export type ReviewIssueStatus = "open" | "accepted" | "user_edited" | "dismissed";
+
+export interface ReviewIssue {
+  issue_id: string;
+  dimension: ReviewDimension;
+  severity: ReviewSeverity;
+  section_id: string;
+  quote: string;
+  problem: string;
+  suggestion: string;
+  status: ReviewIssueStatus;
+  decision_note: string;
+  source: "isolated_reviewer" | "active_agent" | "user";
+  created_at: string;
+  resolved_at: string;
+}
+
+export const REVIEW_DIMENSION_LABELS: Record<ReviewDimension, string> = {
+  rubric_gap: "评分点覆盖",
+  logic: "论证逻辑",
+  evidence_refs: "数据与文献",
+  format_consistency: "字数与格式",
+  narrative_deai: "表达与去套话",
+};
+
+export const REVIEW_SEVERITY_LABELS: Record<ReviewSeverity, string> = {
+  critical: "关键问题",
+  major: "重要建议",
+  minor: "细节优化",
+};
+
+export type MemoryDisciplineType =
+  | "general"
+  | "engineering"
+  | "science"
+  | "econ_mgmt"
+  | "humanities"
+  | "medical_interdisciplinary";
+
+export type MemoryStatusType = "active" | "observing" | "muted";
+
+export interface AcademicProfile {
+  user_id: string;
+  major: string;
+  grade_level: string;
+  preferred_discipline: DisciplineType;
+  default_citation_style: CitationStyleType;
+  writing_style_notes: string;
+  school_template_notes: string;
+  memory_auto_collect: boolean;
+  has_custom_profile: boolean;
+  updated_at: string;
+}
+
+export interface WritingMemorySourceSession {
+  session_id: string;
+  course_name: string;
+  title: string;
+  issue_id: string;
+  severity?: ReviewSeverity;
+  recorded_at: string;
+}
+
+export interface WritingMemoryItem {
+  memory_id: string;
+  user_id: string;
+  discipline: MemoryDisciplineType;
+  dimension: ReviewDimension;
+  dimension_label: string;
+  pattern_summary: string;
+  evidence_count: number;
+  source_sessions: WritingMemorySourceSession[];
+  status: MemoryStatusType;
+  origin: "review_derived" | "manual";
+  created_at: string;
+  updated_at: string;
+}
+
+export const MEMORY_DISCIPLINE_LABELS: Record<MemoryDisciplineType, string> = {
+  general: "通用（所有课程）",
+  engineering: "工科",
+  science: "理科",
+  econ_mgmt: "经管社科",
+  humanities: "文史哲法",
+  medical_interdisciplinary: "医农交叉 / 通识",
+};
+
 export interface SessionState {
   session_id: string;
   scenario: ScenarioType | null;
@@ -289,11 +408,13 @@ export interface SessionState {
   assignment_brief?: AssignmentBrief | null;
   rubric_items?: RubricItem[];
   outline_sections: OutlineSection[];
+  draft_sections?: DraftSectionMeta[];
   symbol_table: SymbolEntry[];
   terminology_ledger?: TerminologyEntry[];
   verified_references: VerifiedReference[];
   placeholders: PlaceholderItem[];
   audit_gates?: AuditGate[];
+  review_issues?: ReviewIssue[];
 }
 
 export interface BriefParseResponse {
@@ -502,6 +623,10 @@ export const TOOL_LABELS: Record<string, string> = {
   verify_references: "多源交叉核验引文",
   web_search: "检索技术标准",
   python_sandbox: "Python 计算与绘图",
+  save_section_draft: "保存章节草稿",
+  read_section_draft: "读取章节草稿",
+  run_independent_review: "执行全文审校",
+  resolve_review_issue: "标记审校建议已完成",
   document_exporter: "导出格式化文档",
   export_defense_pptx: "生成可编辑答辩 PPT",
   cli_command: "沙箱终端命令",

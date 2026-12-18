@@ -774,12 +774,26 @@ def run_export_preflight(markdown_text: str, target_format: str, state: Any | No
                     f"配套交付物提醒：除本主文档外，任务书还要求提交【{'、'.join(extra_pending[:4])}】，提交前请确认打包齐全。"
                 )
 
+        outline_secs = getattr(state, "outline_sections", []) or []
+        draft_secs = getattr(state, "draft_sections", []) or []
+        if outline_secs and draft_secs:
+            draft_ids = {getattr(d, "section_id", "") for d in draft_secs}
+            missing_draft_titles = [
+                getattr(s, "title", "") or getattr(s, "section_id", "")
+                for s in outline_secs
+                if getattr(s, "section_id", "") not in draft_ids
+            ]
+            if missing_draft_titles:
+                warnings.append(
+                    f"章节草稿缺失预警：大纲中的【{'、'.join(missing_draft_titles[:4])}】尚未保存章节草稿，请确认全文未遗漏章节。"
+                )
+
     return warnings
 
 
 def export_document(
     *,
-    source_markdown: str,
+    source_markdown: str = "",
     target_format: str,
     output_path: str,
     exports_dir: Path,
@@ -788,6 +802,8 @@ def export_document(
     citation_style: str = "gbt7714",
     overwrite_confirmed: bool = False,
     state: Any | None = None,
+    use_saved_drafts: bool = False,
+    store: Any | None = None,
 ) -> dict[str, Any]:
     out_path = _resolve_output_path(output_path, exports_dir)
     expected_ext = f".{target_format.lower()}"
@@ -806,7 +822,31 @@ def export_document(
             ),
         }
 
-    md_text, source_dir = _load_markdown_content(source_markdown, allowed_roots)
+    assembled_meta: dict[str, Any] | None = None
+    raw_source = (source_markdown or "").strip()
+    if (use_saved_drafts or not raw_source) and store is not None and state is not None:
+        assembled = store.assemble_full_draft_markdown(state.session_id)
+        if not str(assembled.get("markdown") or "").strip():
+            if not raw_source:
+                return {
+                    "ok": False,
+                    "error": "当前会话尚未保存任何章节草稿，无法自动拼装导出；请先调用 save_section_draft 保存各章正文或直接传入 source_markdown。",
+                }
+        else:
+            raw_source = str(assembled["markdown"])
+            assembled_meta = {
+                "assembled_from_drafts": True,
+                "assembled_sections": assembled["section_count"],
+                "assembled_word_count": assembled["total_word_count"],
+            }
+
+    if not raw_source:
+        return {
+            "ok": False,
+            "error": "待导出的 Markdown 内容为空，请传入 source_markdown 或启用 use_saved_drafts=true。",
+        }
+
+    md_text, source_dir = _load_markdown_content(raw_source, allowed_roots)
     resource_roots: list[Path] = []
     if source_dir is not None:
         resource_roots.append(source_dir)
@@ -835,6 +875,7 @@ def export_document(
                     "output_path": str(out_path),
                     "citation_style": citation_style,
                     "preflight_warnings": preflight_warnings,
+                    **(assembled_meta or {}),
                 }
         out_path.write_text(_markdown_to_ctex(md_text), encoding="utf-8")
         return {
@@ -843,6 +884,7 @@ def export_document(
             "output_path": str(out_path),
             "citation_style": citation_style,
             "preflight_warnings": preflight_warnings,
+            **(assembled_meta or {}),
         }
 
     if target_format == "docx":
@@ -861,6 +903,7 @@ def export_document(
                     "output_path": str(out_path),
                     "citation_style": citation_style,
                     "preflight_warnings": preflight_warnings,
+                    **(assembled_meta or {}),
                 }
         try:
             _export_docx_native(md_text, out_path, tpl, search_roots=resource_roots)
@@ -870,6 +913,7 @@ def export_document(
                 "output_path": str(out_path),
                 "citation_style": citation_style,
                 "preflight_warnings": preflight_warnings,
+                **(assembled_meta or {}),
             }
         except ImportError:
             return {"ok": False, "error": "缺少 python-docx 且未检测到 pandoc，请安装 `pip install python-docx` 后重试。"}

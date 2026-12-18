@@ -8,6 +8,7 @@ from pathlib import Path
 from typing import Any
 
 from course_paper_writer.config import Settings
+from course_paper_writer.profile_store import ProfileStore
 from course_paper_writer.prompts import STAGE_ACTIVE_SPECIALIST_SKILLS, PromptManager
 from course_paper_writer.state import PRIMARY_SCENARIOS, SessionState, SQLiteSessionStore
 from course_paper_writer.tools.academic_search import search_academic_literature
@@ -15,6 +16,7 @@ from course_paper_writer.tools.brief_parser import apply_parsed_brief_to_state, 
 from course_paper_writer.tools.data_profiler import profile_dataset
 from course_paper_writer.tools.exporter import export_document
 from course_paper_writer.tools.file_parser import parse_file
+from course_paper_writer.tools.isolated_reviewer import run_isolated_review, sync_audit_gates_from_issues
 from course_paper_writer.tools.pptx_exporter import export_defense_pptx
 from course_paper_writer.tools.python_sandbox import run_python_sandbox
 from course_paper_writer.tools.ref_verifier import verify_references_batch
@@ -37,6 +39,7 @@ class ToolRegistry:
         self.settings = settings
         self.prompts = prompts
         self.store = store
+        self.profiles = ProfileStore(settings.db_path)
         self._openai_tools = self._load_openai_schemas()
 
     def _load_openai_schemas(self) -> list[dict[str, Any]]:
@@ -229,6 +232,8 @@ class ToolRegistry:
                     "figure_table_count": len(state.figure_table_registry),
                     "open_placeholders": sum(1 for p in state.placeholders if not p.resolved),
                     "audit_gates_passed": sum(1 for g in state.audit_gates if g.status == "passed"),
+                    "saved_draft_sections": len(state.draft_sections),
+                    "open_review_issues": sum(1 for i in state.review_issues if i.status == "open"),
                     "active_skills": active_skills,
                     "folded_skills": folded_skills,
                     "profiled_datasets_count": len(state.profiled_datasets),
@@ -299,6 +304,14 @@ class ToolRegistry:
                     stage_warnings.append(
                         f"阶段护栏提醒：已标记为交付阶段（`delivered`），但四道终审质量门禁（`audit_gates`）仅通过 "
                         f"{len(passed_gates)}/4 项，请完成全部四道门禁复核后再正式交稿。"
+                    )
+                open_critical = [
+                    i.issue_id for i in state.review_issues if i.status == "open" and i.severity == "critical"
+                ]
+                if open_critical:
+                    stage_warnings.append(
+                        f"阶段护栏提醒：当前仍有 {len(open_critical)} 项关键审校建议未处理（{', '.join(open_critical[:4])}），"
+                        "建议先修改或确认处理后再正式定稿交付。"
                     )
 
             if stage_warnings:
@@ -467,6 +480,141 @@ class ToolRegistry:
                     ]
             return res
 
+        if name == "save_section_draft":
+            section_id_arg = str(args.get("section_id") or "").strip()
+            title_arg = str(args.get("title") or "").strip()
+            content_arg = str(args.get("content_md") or "")
+            status_arg = str(args.get("status") or "drafted").strip()
+            if status_arg not in ("drafting", "drafted", "revised", "approved"):
+                status_arg = "drafted"
+            if not section_id_arg or not content_arg.strip():
+                return {"ok": False, "error": "save_section_draft 需要非空的 section_id 与 content_md。"}
+            # Ensure latest in-memory state mutations are flushed before store updates draft index
+            self.store.save_state(state)
+            saved = self.store.save_section_draft(
+                state.session_id,
+                section_id=section_id_arg,
+                title=title_arg,
+                content_md=content_arg,
+                status=status_arg,  # type: ignore[arg-type]
+                change_note=str(args.get("change_note") or ""),
+                summary=str(args.get("summary") or ""),
+                rubric_ids=[str(r) for r in (args.get("rubric_ids") or []) if str(r).strip()],
+                resolved_issue_ids=[str(i) for i in (args.get("resolved_issue_ids") or []) if str(i).strip()],
+            )
+            fresh = self.store.load_state(state.session_id)
+            if fresh is not None:
+                for field_name in type(state).model_fields:
+                    setattr(state, field_name, getattr(fresh, field_name))
+                if saved.get("resolved_issue_ids"):
+                    sync_audit_gates_from_issues(state)
+                    self.store.save_state(state)
+                    uid = self.store.get_session_user_id(state.session_id)
+                    resolved_set = set(saved.get("resolved_issue_ids") or [])
+                    for iss in state.review_issues:
+                        if iss.issue_id in resolved_set and iss.status in ("accepted", "user_edited"):
+                            self.profiles.record_memory_from_review_decision(uid, state, iss)
+            return {
+                "ok": True,
+                **saved,
+                "total_saved_sections": len(state.draft_sections),
+                "total_saved_words": sum(d.word_count for d in state.draft_sections),
+            }
+
+        if name == "read_section_draft":
+            sec_id = str(args.get("section_id") or "").strip()
+            if not sec_id:
+                return {"ok": False, "error": "section_id 不能为空（读取全篇索引请传 '*'）。"}
+            if sec_id == "*":
+                if bool(args.get("assemble_full", False)):
+                    assembled = self.store.assemble_full_draft_markdown(state.session_id)
+                    return {"ok": True, **assembled}
+                drafts = self.store.list_latest_section_drafts(state.session_id)
+                return {
+                    "ok": True,
+                    "section_count": len(drafts),
+                    "total_word_count": sum(int(d.get("word_count") or 0) for d in drafts),
+                    "sections": [
+                        {
+                            "section_id": d["section_id"],
+                            "title": d["title"],
+                            "version": d["version"],
+                            "word_count": d["word_count"],
+                            "status": d["status"],
+                            "change_note": d["change_note"],
+                            "updated_at": d["created_at"],
+                        }
+                        for d in drafts
+                    ],
+                }
+            ver_arg = args.get("version")
+            draft = self.store.get_section_draft(
+                state.session_id,
+                sec_id,
+                version=int(ver_arg) if ver_arg is not None else None,
+            )
+            if draft is None:
+                return {
+                    "ok": False,
+                    "error": f"未找到章节 `{sec_id}`{f' 版本 v{ver_arg}' if ver_arg else ''} 的已保存草稿。",
+                }
+            versions = self.store.list_section_draft_versions(state.session_id, sec_id)
+            return {
+                "ok": True,
+                "draft": draft,
+                "available_versions": [
+                    {
+                        "version": v["version"],
+                        "word_count": v["word_count"],
+                        "status": v["status"],
+                        "change_note": v["change_note"],
+                        "created_at": v["created_at"],
+                    }
+                    for v in versions
+                ],
+            }
+
+        if name == "run_independent_review":
+            self.store.save_state(state)
+            res = await run_isolated_review(
+                state=state,
+                store=self.store,
+                prompts=self.prompts,
+                settings=self.settings,
+                source_markdown=str(args.get("source_markdown") or ""),
+                section_id=str(args.get("section_id") or ""),
+                submitted_issues=args.get("issues") if isinstance(args.get("issues"), list) else None,
+                replace_open=bool(args.get("replace_open", True)),
+            )
+            return res
+
+        if name == "resolve_review_issue":
+            iid = str(args.get("issue_id") or "").strip()
+            new_status = str(args.get("status") or "accepted").strip()
+            if new_status not in ("accepted", "user_edited", "dismissed", "open"):
+                new_status = "accepted"
+            updated = state.resolve_review_issue(
+                iid,
+                status=new_status,  # type: ignore[arg-type]
+                decision_note=str(args.get("decision_note") or ""),
+            )
+            if updated is None:
+                return {"ok": False, "error": f"未找到审校建议编号 `{iid}`。"}
+            sync_audit_gates_from_issues(state)
+            self.store.save_state(state)
+            recorded_mem = None
+            if updated.status in ("accepted", "user_edited"):
+                uid = self.store.get_session_user_id(state.session_id)
+                recorded_mem = self.profiles.record_memory_from_review_decision(uid, state, updated)
+            res_resolve: dict[str, Any] = {
+                "ok": True,
+                "issue": updated.model_dump(),
+                "remaining_open": sum(1 for i in state.review_issues if i.status == "open"),
+            }
+            if recorded_mem is not None:
+                res_resolve["recorded_memory_id"] = recorded_mem["memory_id"]
+            return res_resolve
+
         if name == "document_exporter":
             blocked = self._check_early_export_gate(state, args)
             if blocked is not None:
@@ -482,6 +630,8 @@ class ToolRegistry:
                 citation_style=str(args.get("citation_style", state.project_meta.citation_style)),
                 overwrite_confirmed=bool(args.get("overwrite_confirmed", False)),
                 state=state,
+                use_saved_drafts=bool(args.get("use_saved_drafts", False)),
+                store=self.store,
             )
             export_stage_warnings: list[str] = []
             if state.stage not in ("auditing", "delivered"):

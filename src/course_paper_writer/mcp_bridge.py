@@ -433,6 +433,10 @@ def run_mcp_bridge(argv: Sequence[str] | None = None) -> int:
                     "verify_references",
                     "profile_dataset",
                     "web_search",
+                    "save_section_draft",
+                    "read_section_draft",
+                    "run_independent_review",
+                    "resolve_review_issue",
                 }
             )
             if args.read_only

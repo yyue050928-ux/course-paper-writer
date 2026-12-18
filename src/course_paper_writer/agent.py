@@ -12,6 +12,7 @@ from typing import Any
 
 from course_paper_writer.approval import ApprovalDecision, ApprovalPolicy
 from course_paper_writer.config import Settings
+from course_paper_writer.profile_store import ProfileStore
 from course_paper_writer.prompts import PromptManager
 from course_paper_writer.state import SessionState, SQLiteSessionStore
 from course_paper_writer.tools import ToolRegistry
@@ -73,6 +74,7 @@ class CourseworkAgent:
         self.settings = settings or Settings.from_env()
         self.settings.ensure_dirs()
         self.store = SQLiteSessionStore(self.settings.db_path)
+        self.profiles = ProfileStore(self.settings.db_path)
         self.prompts = PromptManager(self.settings)
         self.tools = ToolRegistry(self.settings, self.prompts, self.store)
         self.approval_policy = approval_policy or ApprovalPolicy(mode="confirm")
@@ -261,10 +263,18 @@ class CourseworkAgent:
         tool_events: list[dict[str, Any]] = []
         generated_files: list[str] = []
 
+        session_uid = self.store.get_session_user_id(state.session_id)
         for _ in range(self.settings.max_tool_steps):
+            u_prof, act_mems = self.profiles.get_prompt_context(
+                session_uid,
+                discipline=state.project_meta.discipline,
+                stage=state.stage,
+            )
             system_prompt = self.prompts.build_system_prompt(
                 state,
                 uploaded_files=self.list_session_files(state.session_id),
+                user_profile=u_prof,
+                active_memories=act_mems,
             )
             messages = [{"role": "system", "content": system_prompt}, *history]
 

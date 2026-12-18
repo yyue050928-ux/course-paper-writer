@@ -80,6 +80,10 @@ _TOOL_LABELS: dict[str, str] = {
     "verify_references": "多源交叉核验引文",
     "web_search": "检索技术标准",
     "python_sandbox": "执行 Python 计算与绘图",
+    "save_section_draft": "保存章节草稿",
+    "read_section_draft": "读取章节草稿",
+    "run_independent_review": "执行全文审校",
+    "resolve_review_issue": "标记审校建议已完成",
     "document_exporter": "导出格式化文档",
     "export_defense_pptx": "生成可编辑答辩 PPT",
 }

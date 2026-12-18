@@ -1,4 +1,5 @@
 import type {
+  AcademicProfile,
   ApprovalMode,
   ArtifactItem,
   AssignmentBrief,
@@ -9,18 +10,26 @@ import type {
   CLIQuotaResponse,
   CLIStatusResponse,
   DisciplineType,
+  DraftSectionStatus,
   HealthInfo,
   LLMProviderType,
+  MemoryDisciplineType,
+  MemoryStatusType,
   ModelSettingsInfo,
+  ReviewDimension,
+  ReviewIssue,
+  ReviewIssueStatus,
   RubricItem,
   SaveModelSettingsPayload,
   ScenarioType,
+  SectionDraftRecord,
   SessionListItem,
   SessionState,
   TextbookCandidate,
   TextbookImportResponse,
   TextbookSearchResponse,
   UploadedFileItem,
+  WritingMemoryItem,
 } from "./types";
 
 const TOKEN_KEY = "cpw_jwt_token";
@@ -204,6 +213,160 @@ export const api = {
     apiFetch<{ ok: boolean; state: SessionState }>(`/api/sessions/${sessionId}/brief`, {
       method: "PUT",
       body: JSON.stringify(payload),
+    }),
+
+  listDrafts: (sessionId: string) =>
+    apiFetch<{
+      ok: boolean;
+      drafts: SectionDraftRecord[];
+      total_word_count: number;
+      section_count: number;
+      missing_outline_sections: Array<{ section_id: string; title: string; target_words?: number | null }>;
+    }>(`/api/sessions/${sessionId}/drafts`),
+
+  getDraftDetail: (sessionId: string, sectionId: string, version?: number) =>
+    apiFetch<{
+      ok: boolean;
+      draft: SectionDraftRecord;
+      versions: SectionDraftRecord[];
+    }>(
+      `/api/sessions/${sessionId}/drafts/${encodeURIComponent(sectionId)}${
+        version ? `?version=${version}` : ""
+      }`
+    ),
+
+  saveDraft: (
+    sessionId: string,
+    sectionId: string,
+    payload: {
+      title?: string;
+      content_md?: string;
+      status?: DraftSectionStatus;
+      change_note?: string;
+      restore_version?: number;
+    }
+  ) =>
+    apiFetch<{
+      ok: boolean;
+      draft: SectionDraftRecord;
+      versions: SectionDraftRecord[];
+      state: SessionState;
+    }>(`/api/sessions/${sessionId}/drafts/${encodeURIComponent(sectionId)}`, {
+      method: "PUT",
+      body: JSON.stringify(payload),
+    }),
+
+  assembleDrafts: (sessionId: string) =>
+    apiFetch<{
+      ok: boolean;
+      markdown: string;
+      total_word_count: number;
+      section_count: number;
+      missing_outline_sections: Array<{ section_id: string; title: string }>;
+      preflight_warnings: string[];
+    }>(`/api/sessions/${sessionId}/drafts/assemble`, {
+      method: "POST",
+    }),
+
+  runReview: (
+    sessionId: string,
+    payload?: {
+      section_id?: string;
+      source_markdown?: string;
+      replace_open?: boolean;
+    }
+  ) =>
+    apiFetch<{
+      ok: boolean;
+      engine: string;
+      word_count: number;
+      summary: string;
+      warning?: string;
+      open_counts: { critical: number; major: number; minor: number; total_open: number };
+      issues: ReviewIssue[];
+      state: SessionState;
+    }>(`/api/sessions/${sessionId}/review/run`, {
+      method: "POST",
+      body: JSON.stringify(payload || {}),
+    }),
+
+  patchReviewIssue: (
+    sessionId: string,
+    issueId: string,
+    payload: { status: ReviewIssueStatus; decision_note?: string }
+  ) =>
+    apiFetch<{
+      ok: boolean;
+      issue: ReviewIssue;
+      recorded_memory?: WritingMemoryItem | null;
+      state: SessionState;
+    }>(`/api/sessions/${sessionId}/review-issues/${encodeURIComponent(issueId)}`, {
+      method: "PATCH",
+      body: JSON.stringify(payload),
+    }),
+
+  getProfile: () =>
+    apiFetch<{
+      profile: AcademicProfile;
+      memories: WritingMemoryItem[];
+    }>("/api/profile"),
+
+  saveProfile: (payload: {
+    major?: string;
+    grade_level?: string;
+    preferred_discipline?: DisciplineType;
+    default_citation_style?: CitationStyleType;
+    writing_style_notes?: string;
+    school_template_notes?: string;
+    memory_auto_collect?: boolean;
+  }) =>
+    apiFetch<{
+      ok: boolean;
+      profile: AcademicProfile;
+      memories: WritingMemoryItem[];
+    }>("/api/profile", {
+      method: "PUT",
+      body: JSON.stringify(payload),
+    }),
+
+  createWritingMemory: (payload: {
+    pattern_summary: string;
+    discipline?: MemoryDisciplineType;
+    dimension?: ReviewDimension;
+  }) =>
+    apiFetch<{
+      ok: boolean;
+      memory: WritingMemoryItem;
+      memories: WritingMemoryItem[];
+    }>("/api/profile/memories", {
+      method: "POST",
+      body: JSON.stringify(payload),
+    }),
+
+  patchWritingMemory: (
+    memoryId: string,
+    payload: {
+      pattern_summary?: string;
+      discipline?: MemoryDisciplineType;
+      dimension?: ReviewDimension;
+      status?: MemoryStatusType;
+    }
+  ) =>
+    apiFetch<{
+      ok: boolean;
+      memory: WritingMemoryItem;
+      memories: WritingMemoryItem[];
+    }>(`/api/profile/memories/${encodeURIComponent(memoryId)}`, {
+      method: "PATCH",
+      body: JSON.stringify(payload),
+    }),
+
+  deleteWritingMemory: (memoryId: string) =>
+    apiFetch<{
+      ok: boolean;
+      memories: WritingMemoryItem[];
+    }>(`/api/profile/memories/${encodeURIComponent(memoryId)}`, {
+      method: "DELETE",
     }),
 
   uploadFile: (sessionId: string, file: File) => {

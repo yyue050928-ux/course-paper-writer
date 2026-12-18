@@ -50,6 +50,10 @@ def test_schemas_are_valid_and_aligned(test_settings: Settings) -> None:
         "web_search",
         "python_sandbox",
         "confirm_step",
+        "save_section_draft",
+        "read_section_draft",
+        "run_independent_review",
+        "resolve_review_issue",
         "document_exporter",
         "export_defense_pptx",
     ]

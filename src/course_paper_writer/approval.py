@@ -16,6 +16,10 @@ READ_ONLY_TOOLS: frozenset[str] = frozenset(
         "file_parser",
         "profile_dataset",
         "update_session_state",
+        "save_section_draft",
+        "read_section_draft",
+        "run_independent_review",
+        "resolve_review_issue",
     }
 )
 

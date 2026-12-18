@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import {
+  BookMarked,
   CheckCircle2,
   ChevronDown,
   ChevronRight,
@@ -18,16 +19,25 @@ import {
   XCircle,
 } from "lucide-react";
 import { api } from "../api";
-import type { CLIProviderStatus, CLIQuotaInfo, LLMProviderType, ModelSettingsInfo } from "../types";
+import type {
+  AcademicProfile,
+  CLIProviderStatus,
+  CLIQuotaInfo,
+  LLMProviderType,
+  ModelSettingsInfo,
+} from "../types";
+import { AcademicProfilePane } from "./AcademicProfilePane";
 import { CLIQuotaOverview, type CLITarget } from "./CLIQuotaOverview";
 
 interface Props {
   open: boolean;
   initialSettings: ModelSettingsInfo | null;
-  initialTab?: "api" | "cli";
+  initialTab?: "api" | "cli" | "profile";
   cliQuotas?: Record<CLITarget, CLIQuotaInfo> | null;
   loadingCliQuotas?: boolean;
   onRefreshCliQuotas?: (forceRefresh?: boolean) => Promise<void> | void;
+  onProfileUpdated?: (profile: AcademicProfile) => void;
+  onNotify?: (msg: string) => void;
   onClose: () => void;
   onSaved: (next: ModelSettingsInfo) => void;
 }
@@ -80,9 +90,12 @@ export function SettingsModal({
   cliQuotas: externalCliQuotas,
   loadingCliQuotas: externalLoadingCliQuotas,
   onRefreshCliQuotas,
+  onProfileUpdated,
+  onNotify,
   onClose,
   onSaved,
 }: Props) {
+  const [modalSection, setModalSection] = useState<"model" | "profile">("model");
   const [backendTab, setBackendTab] = useState<"api" | "cli">("api");
   const [cliProvider, setCliProvider] = useState<CLITarget>("codex_cli");
   const [cliModel, setCliModel] = useState("");
@@ -150,7 +163,9 @@ export function SettingsModal({
   );
 
   useEffect(() => {
-    if (!open || !initialSettings) return;
+    if (!open) return;
+    setModalSection(initialTab === "profile" ? "profile" : "model");
+    if (!initialSettings) return;
     const initProvider = initialSettings.llm_provider || "api";
     if (
       initialSettings.cli_backends_enabled &&
@@ -319,12 +334,14 @@ export function SettingsModal({
         if (e.target === e.currentTarget) onClose();
       }}
     >
-      <div className="glass-card relative max-h-[90vh] w-full max-w-[580px] overflow-y-auto rounded-3xl p-6 shadow-2xl shadow-claude-900/10">
+      <div className="glass-card relative max-h-[90vh] w-full max-w-[620px] overflow-y-auto rounded-3xl p-6 shadow-2xl shadow-claude-900/10">
         {/* Header */}
-        <div className="mb-4 flex items-start justify-between gap-3">
+        <div className="mb-3.5 flex items-start justify-between gap-3">
           <div className="flex items-center gap-3">
             <div className="brand-gradient-bg flex h-10 w-10 shrink-0 items-center justify-center rounded-2xl text-white shadow-sm shadow-claude-300/60">
-              {activeProvider === "api" ? (
+              {modalSection === "profile" ? (
+                <BookMarked className="h-5 w-5" />
+              ) : activeProvider === "api" ? (
                 <KeyRound className="h-5 w-5" />
               ) : (
                 <Terminal className="h-5 w-5" />
@@ -332,12 +349,18 @@ export function SettingsModal({
             </div>
             <div>
               <h2 className="text-base font-bold tracking-tight text-stone-900">
-                {cliBackendsEnabled ? "大模型连接方式设置" : "大模型与 API Key 设置"}
+                {modalSection === "profile"
+                  ? "我的写作档案与避坑提醒"
+                  : cliBackendsEnabled
+                    ? "大模型连接方式设置"
+                    : "大模型与 API Key 设置"}
               </h2>
               <p className="mt-0.5 text-xs text-stone-500">
-                {cliBackendsEnabled
-                  ? "支持标准 OpenAI 协议 API Key，或直接调用本机已登录的官方 CLI"
-                  : "支持自定义填写任意 OpenAI 协议接口、第三方中转站或本地模型密钥"}
+                {modalSection === "profile"
+                  ? "保存专业、常用学科与排版偏好，透明管理跨课程作业的历史易错点提醒"
+                  : cliBackendsEnabled
+                    ? "支持标准 OpenAI 协议 API Key，或直接调用本机已登录的官方 CLI"
+                    : "支持自定义填写任意 OpenAI 协议接口、第三方中转站或本地模型密钥"}
               </p>
             </div>
           </div>
@@ -350,6 +373,41 @@ export function SettingsModal({
             <X className="h-4 w-4" />
           </button>
         </div>
+
+        {/* Top-level Modal Section Switcher: Model Connection vs Academic Profile */}
+        <div className="mb-4 grid grid-cols-2 gap-1.5 rounded-2xl bg-stone-100/90 p-1 ring-1 ring-stone-200/80">
+          <button
+            type="button"
+            data-testid="settings-model-tab-btn"
+            onClick={() => setModalSection("model")}
+            className={`flex items-center justify-center gap-1.5 rounded-xl py-2 text-xs font-semibold transition ${
+              modalSection === "model"
+                ? "bg-white text-claude-700 shadow-xs ring-1 ring-claude-200/80"
+                : "text-stone-600 hover:text-stone-900"
+            }`}
+          >
+            <KeyRound className="h-3.5 w-3.5" />
+            大模型连接设置
+          </button>
+          <button
+            type="button"
+            data-testid="settings-profile-tab-btn"
+            onClick={() => setModalSection("profile")}
+            className={`flex items-center justify-center gap-1.5 rounded-xl py-2 text-xs font-semibold transition ${
+              modalSection === "profile"
+                ? "bg-white text-claude-700 shadow-xs ring-1 ring-claude-200/80"
+                : "text-stone-600 hover:text-stone-900"
+            }`}
+          >
+            <BookMarked className="h-3.5 w-3.5" />
+            我的写作档案
+          </button>
+        </div>
+
+        {modalSection === "profile" ? (
+          <AcademicProfilePane onProfileUpdated={onProfileUpdated} onNotify={onNotify} />
+        ) : (
+          <>
 
         {/* Desktop-only Mode Switcher: API Key vs Official Local CLI */}
         {cliBackendsEnabled && (
@@ -877,6 +935,8 @@ export function SettingsModal({
             </div>
           </div>
         </form>
+          </>
+        )}
       </div>
     </div>
   );

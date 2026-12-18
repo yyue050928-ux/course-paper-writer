@@ -337,6 +337,7 @@ interface SessionOnboardingModalProps {
   assignmentBrief?: AssignmentBrief | null;
   rubricItems?: RubricItem[];
   parsingBrief?: boolean;
+  prefilledFromProfile?: boolean;
   onStepChange: (step: OnboardingStep) => void;
   onSelectDiscipline: (discipline: DisciplineType) => void;
   onSelectStarterCard: (card: StarterCardSpec) => void;
@@ -371,6 +372,7 @@ export function SessionOnboardingModal({
   assignmentBrief,
   rubricItems = [],
   parsingBrief = false,
+  prefilledFromProfile = false,
   onStepChange,
   onSelectDiscipline,
   onSelectStarterCard,
@@ -606,6 +608,17 @@ export function SessionOnboardingModal({
                     </div>
                   </div>
                 )}
+              </div>
+            )}
+
+            {prefilledFromProfile && discipline && (
+              <div
+                data-testid="onboarding-profile-prefill-banner"
+                className="mb-3 flex items-center justify-between gap-2 rounded-2xl border border-teal-200/80 bg-teal-50/75 px-3.5 py-2 text-xs text-teal-800"
+              >
+                <span>
+                  已根据「我的写作档案」为你预选 <strong>{DISCIPLINE_LABELS[discipline]}</strong>，直接点击高亮卡片即可确认进入下一步，或随时改选其他学科。
+                </span>
               </div>
             )}
 

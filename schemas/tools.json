@@ -527,14 +527,162 @@
       }
     },
     {
+      "name": "save_section_draft",
+      "description": "将撰写完成或修改后的单章 Markdown 正文持久化保存为带版本号的草稿快照（自动统计字数、联动更新章节大纲进度与关联评分点状态，并可一次性标记已按审校意见改完的 issue_id）。分章写作或局部改写时每完成一章必须调用此工具落盘，切勿只在聊天框输出长文而不保存。",
+      "parameters": {
+        "type": "object",
+        "properties": {
+          "section_id": {
+            "type": "string",
+            "description": "章节编号，须优先对齐 outline_sections 中的 section_id（如 'sec1'、'1'、'2.1'、'abstract'）。"
+          },
+          "title": {
+            "type": "string",
+            "description": "章节标题（如 '1 引言'、'3.2 实验结果与不确定度分析'）。"
+          },
+          "content_md": {
+            "type": "string",
+            "description": "本章完整 Markdown 正文（可含公式、三线表与沙箱图表引用）。"
+          },
+          "status": {
+            "type": "string",
+            "enum": ["drafting", "drafted", "revised", "approved"],
+            "default": "drafted",
+            "description": "草稿状态：首次成稿用 drafted，返修后用 revised，学生明确拍板定稿用 approved。"
+          },
+          "change_note": {
+            "type": "string",
+            "description": "可选：本次保存或修改的简短说明（如 '初稿落盘'、'补充表2消融对比并消除AI套话'）。"
+          },
+          "summary": {
+            "type": "string",
+            "description": "可选：80 字以内的本节核心论点/结论摘要，供跨章衔接使用。"
+          },
+          "rubric_ids": {
+            "type": "array",
+            "items": { "type": "string" },
+            "description": "可选：本章实际落实的评分点编号列表（如 ['R1', 'R2']）。"
+          },
+          "resolved_issue_ids": {
+            "type": "array",
+            "items": { "type": "string" },
+            "description": "可选：本次改稿已同步解决的审校建议编号列表（如 ['ISS-1', 'ISS-3']），将自动标记为已采纳完成。"
+          }
+        },
+        "required": ["section_id", "title", "content_md"],
+        "additionalProperties": false
+      }
+    },
+    {
+      "name": "read_section_draft",
+      "description": "读取已持久化保存的章节草稿正文或历史版本快照。修改、润色或续写某章前应先调用此工具读取最新底稿；传 section_id='*' 可查看全部已保存章节索引或拼装完整论文草稿。",
+      "parameters": {
+        "type": "object",
+        "properties": {
+          "section_id": {
+            "type": "string",
+            "description": "要读取的章节编号（如 'sec1'），或传 '*' 获取全篇章节索引/全文拼装。"
+          },
+          "version": {
+            "type": "integer",
+            "minimum": 1,
+            "description": "可选：读取指定历史版本号；不传则默认读取最新版本。"
+          },
+          "assemble_full": {
+            "type": "boolean",
+            "default": false,
+            "description": "当 section_id='*' 时，若设为 true 则返回按大纲顺序拼装后的完整 Markdown 正文与缺章检查。"
+          }
+        },
+        "required": ["section_id"],
+        "additionalProperties": false
+      }
+    },
+    {
+      "name": "run_independent_review",
+      "description": "对已保存的章节草稿（或传入的草稿文本）执行结构化全面审校，自动识别评分点遗漏、逻辑跳跃、引文/数据硬伤、格式占位符与 AI 腔套话，并将逐条可操作的审校建议写入全局审校账本（前端右侧「审校建议」面板实时同步展示）。API 模式下自动启用无历史对话偏见的独立盲审引擎；本地 CLI 模式或自定义审查时也可传入 issues 列表直接记录深度审校意见。",
+      "parameters": {
+        "type": "object",
+        "properties": {
+          "section_id": {
+            "type": "string",
+            "description": "可选：仅审校指定章节编号；不传或留空则拼装全篇已存章节草稿进行全文审校。"
+          },
+          "source_markdown": {
+            "type": "string",
+            "description": "可选：直接传入待审校的 Markdown 文本（未保存分章草稿但学生粘贴了现成初稿请求润色审校时使用）。"
+          },
+          "replace_open": {
+            "type": "boolean",
+            "default": true,
+            "description": "重审时是否用最新结果替换旧的未处理（open）建议（历史已采纳/已自改/已忽略记录始终保留）。"
+          },
+          "issues": {
+            "type": "array",
+            "description": "可选：由当前审校流程按 rubric_peer_review 规范整理好的结构化问题列表，直接合并写入审校账本。",
+            "items": {
+              "type": "object",
+              "required": ["dimension", "problem", "suggestion"],
+              "properties": {
+                "dimension": {
+                  "type": "string",
+                  "enum": ["logic", "evidence_refs", "narrative_deai", "format_consistency", "rubric_gap"]
+                },
+                "severity": {
+                  "type": "string",
+                  "enum": ["critical", "major", "minor"],
+                  "default": "major"
+                },
+                "section_id": { "type": "string" },
+                "quote": { "type": "string" },
+                "problem": { "type": "string" },
+                "suggestion": { "type": "string" }
+              }
+            }
+          }
+        },
+        "additionalProperties": false
+      }
+    },
+    {
+      "name": "resolve_review_issue",
+      "description": "在按某条审校建议完成正文修改并保存新版本草稿后，将该条审校建议（issue_id）标记为已完成处理，保持审校清单闭环。",
+      "parameters": {
+        "type": "object",
+        "properties": {
+          "issue_id": {
+            "type": "string",
+            "description": "审校建议编号，如 'ISS-1'。"
+          },
+          "status": {
+            "type": "string",
+            "enum": ["accepted", "user_edited", "dismissed", "open"],
+            "default": "accepted",
+            "description": "处理状态：AI按建议改完填 accepted；学生自改填 user_edited；确认无需修改填 dismissed。"
+          },
+          "decision_note": {
+            "type": "string",
+            "description": "可选：简短记录修改位置或处理说明（如 '已在第3.2节补充误差传递推导'）。"
+          }
+        },
+        "required": ["issue_id"],
+        "additionalProperties": false
+      }
+    },
+    {
       "name": "document_exporter",
-      "description": "将全文定稿的 Markdown 导出为排版规范的 Word（.docx）、LaTeX（.tex）或 PDF 文件。仅在定稿阶段调用；若目标路径已存在文件，必须先向用户确认并显式传入 overwrite_confirmed=true。",
+      "description": "将全文定稿的 Markdown（或已持久化保存的全套章节草稿）导出为排版规范的 Word（.docx）、LaTeX（.tex）或 PDF 文件。若已通过 save_section_draft 保存各章草稿，推荐直接设 use_saved_drafts=true 自动按大纲顺序拼装全文导出，无需重新粘贴长文；若目标路径已存在文件，必须先向用户确认并显式传入 overwrite_confirmed=true。",
       "parameters": {
         "type": "object",
         "properties": {
           "source_markdown": {
             "type": "string",
-            "description": "待导出的完整 Markdown 正文（或工作区中的源 .md 文件路径）。"
+            "description": "可选：待导出的完整 Markdown 正文或工作区 .md 文件路径；当 use_saved_drafts=true（或留空且会话已有保存章节草稿）时自动从章节草稿库拼装全文。"
+          },
+          "use_saved_drafts": {
+            "type": "boolean",
+            "default": false,
+            "description": "是否直接按大纲顺序自动拼装已保存的全部章节草稿进行导出（强烈推荐分章写作后启用，避免截断遗漏）。"
           },
           "target_format": {
             "type": "string",
@@ -561,7 +709,7 @@
             "description": "安全防误覆盖标志：仅在用户已明确同意覆盖已有文件时才可设为 true。"
           }
         },
-        "required": ["source_markdown", "target_format", "output_path"],
+        "required": ["target_format", "output_path"],
         "additionalProperties": false
       }
     },
