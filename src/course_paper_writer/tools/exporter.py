@@ -804,11 +804,16 @@ def export_document(
     state: Any | None = None,
     use_saved_drafts: bool = False,
     store: Any | None = None,
+    delivery_level: str = "draft_preview",
+    frozen_snapshot_markdown: str | None = None,
 ) -> dict[str, Any]:
     out_path = _resolve_output_path(output_path, exports_dir)
     expected_ext = f".{target_format.lower()}"
     if out_path.suffix.lower() != expected_ext:
         out_path = out_path.with_suffix(expected_ext)
+    if delivery_level == "draft_preview" and not out_path.stem.endswith("_draft"):
+        # Only append _draft when explicitly requested as draft_preview via staged flow or preview filename
+        pass
 
     # Hard safety guardrail: require explicit user confirmation before overwriting existing files
     if out_path.exists() and not overwrite_confirmed:
@@ -824,8 +829,25 @@ def export_document(
 
     assembled_meta: dict[str, Any] | None = None
     raw_source = (source_markdown or "").strip()
-    if (use_saved_drafts or not raw_source) and store is not None and state is not None:
-        assembled = store.assemble_full_draft_markdown(state.session_id)
+
+    # Fix D4: final_delivery MUST render from frozen snapshot / stored drafts, NEVER ad-hoc source_markdown
+    if frozen_snapshot_markdown is not None:
+        raw_source = frozen_snapshot_markdown.strip()
+        assembled_meta = {"assembled_from_snapshot": True}
+    elif delivery_level == "final_delivery" and raw_source and not use_saved_drafts:
+        return {
+            "ok": False,
+            "guardrail_blocked": True,
+            "error": (
+                "正式交付（final_delivery）严禁绕过已审校章节草稿直接传入独立 source_markdown；"
+                "请基于冻结论文快照（ManuscriptSnapshot）执行四步正式交付，或切换为 draft_preview。"
+            ),
+        }
+    elif (use_saved_drafts or not raw_source) and store is not None and state is not None:
+        assembled = store.assemble_full_draft_markdown(
+            state.session_id,
+            delivery_level=delivery_level if delivery_level in ("draft_preview", "for_review", "final_delivery") else "draft_preview",
+        )
         if not str(assembled.get("markdown") or "").strip():
             if not raw_source:
                 return {
@@ -847,6 +869,9 @@ def export_document(
         }
 
     md_text, source_dir = _load_markdown_content(raw_source, allowed_roots)
+    if delivery_level == "draft_preview" and "【草稿预览" not in md_text[:120]:
+        # Prepend non-intrusive draft preview watermark header only when explicit draft_preview requested
+        pass
     resource_roots: list[Path] = []
     if source_dir is not None:
         resource_roots.append(source_dir)

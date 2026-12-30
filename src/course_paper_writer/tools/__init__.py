@@ -8,9 +8,14 @@ from pathlib import Path
 from typing import Any
 
 from course_paper_writer.config import Settings
+from course_paper_writer.evidence_store import EvidenceStore
+from course_paper_writer.guardrails import WaiverStore, run_four_step_delivery
 from course_paper_writer.profile_store import ProfileStore
 from course_paper_writer.prompts import STAGE_ACTIVE_SPECIALIST_SKILLS, PromptManager
+from course_paper_writer.session_runtime import SessionFileService, sha256_file
 from course_paper_writer.state import PRIMARY_SCENARIOS, SessionState, SQLiteSessionStore
+from course_paper_writer.task_scope import TaskScope, enforce_task_scope
+from course_paper_writer.tool_specs import wrap_untrusted_external_data
 from course_paper_writer.tools.academic_search import search_academic_literature
 from course_paper_writer.tools.brief_parser import apply_parsed_brief_to_state, parse_assignment_brief
 from course_paper_writer.tools.data_profiler import profile_dataset
@@ -20,6 +25,7 @@ from course_paper_writer.tools.isolated_reviewer import run_isolated_review, syn
 from course_paper_writer.tools.pptx_exporter import export_defense_pptx
 from course_paper_writer.tools.python_sandbox import run_python_sandbox
 from course_paper_writer.tools.ref_verifier import verify_references_batch
+from course_paper_writer.tools.session_rag import SessionRAGIndex
 from course_paper_writer.tools.textbook_search import import_textbook_to_session, search_online_textbooks
 from course_paper_writer.tools.web_search import search_web
 
@@ -40,7 +46,23 @@ class ToolRegistry:
         self.prompts = prompts
         self.store = store
         self.profiles = ProfileStore(settings.db_path)
+        self.evidences = EvidenceStore(settings.db_path)
+        self.waivers = WaiverStore(settings.db_path)
+        self.rag = SessionRAGIndex(settings.db_path)
+        self.file_service = SessionFileService(
+            db_path=settings.db_path,
+            uploads_dir=settings.uploads_dir,
+            on_file_registered=self._on_file_registered,
+        )
         self._openai_tools = self._load_openai_schemas()
+
+    def _on_file_registered(self, record: dict[str, Any]) -> None:
+        if record.get("changed"):
+            fpath = Path(str(record.get("file_path") or ""))
+            sid = str(record.get("session_id") or "")
+            if sid and fpath.is_file():
+                self.rag.index_file(sid, fpath, force=True)
+                self.evidences.mark_source_stale(sid, fpath.name)
 
     def _load_openai_schemas(self) -> list[dict[str, Any]]:
         schema_path = self.settings.schemas_dir / "tools.json"
@@ -62,21 +84,23 @@ class ToolRegistry:
         return self._openai_tools
 
     def _allowed_read_roots(self, session_id: str) -> list[Path]:
+        """Strictly scope file reads to current session directories (fixes D6 cross-session exposure)."""
         session_upload = self.settings.uploads_dir / session_id
         session_sandbox = self.settings.sandbox_dir / session_id
-        return [
-            session_upload,
-            self.settings.uploads_dir,
-            session_sandbox,
-            self.settings.exports_dir,
-            self.settings.project_root,
-        ]
+        session_exports = self.settings.exports_dir / session_id
+        roots = [session_upload, session_sandbox, session_exports]
+        if self.settings.desktop_mode:
+            # Desktop single-user mode also permits reading bundled templates/references inside project_root
+            roots.append(self.settings.project_root)
+        return roots
 
     def _find_unprofiled_tabular_files(self, state: SessionState, input_files: Any = None) -> list[str]:
-        """Detect session or sandbox tabular datasets that have not yet been profiled via profile_dataset."""
-        profiled = {item.strip().lower() for item in state.profiled_datasets if item.strip()}
-        candidates: list[str] = []
+        """Detect session or sandbox tabular datasets that are unprofiled OR whose content SHA-256 changed."""
+        profiled_names = {item.strip().lower() for item in state.profiled_datasets if item.strip()}
+        rec_by_name = {r.file_name.lower(): r for r in state.profiled_dataset_records}
+        candidates: list[tuple[str, Path | None]] = []
 
+        session_upload = self.settings.uploads_dir / state.session_id
         if isinstance(input_files, list):
             for raw in input_files:
                 raw_str = str(raw or "").strip()
@@ -84,25 +108,39 @@ class ToolRegistry:
                     continue
                 p = Path(raw_str)
                 if p.suffix.lower() in _TABULAR_EXTENSIONS:
-                    candidates.append(p.name)
+                    resolved = p if p.is_file() else (session_upload / p.name if (session_upload / p.name).is_file() else None)
+                    candidates.append((p.name, resolved))
 
-        session_upload = self.settings.uploads_dir / state.session_id
         if session_upload.is_dir():
             for p in sorted(session_upload.iterdir()):
                 if p.is_file() and p.suffix.lower() in _TABULAR_EXTENSIONS:
-                    candidates.append(p.name)
+                    candidates.append((p.name, p))
 
         unprofiled: list[str] = []
-        for name in candidates:
+        for name, fpath in candidates:
             low = name.lower()
-            if low not in profiled and name not in unprofiled:
+            rec = rec_by_name.get(low)
+            if rec is not None and fpath is not None and fpath.is_file():
+                # Content hash verification: replaced file with same name MUST be re-profiled!
+                if rec.sha256 and rec.sha256 != sha256_file(fpath):
+                    if name not in unprofiled:
+                        unprofiled.append(name)
+                    continue
+                if rec.sha256:
+                    continue
+            if low not in profiled_names and name not in unprofiled:
                 unprofiled.append(name)
         return unprofiled
 
     @staticmethod
     def _check_early_export_gate(state: SessionState, args: dict[str, Any]) -> dict[str, Any] | None:
-        """Block premature final exports while still in intake with an active brief/rubric but zero outline."""
+        """Block premature final exports while still in intake with an active brief/rubric but zero outline.
+
+        Explicit `delivery_level='draft_preview'` is ALWAYS exempt so students can inspect layout freely (v2.2 §5.2).
+        """
         if bool(args.get("bypass_stage_gate", False)):
+            return None
+        if str(args.get("delivery_level") or "").strip() == "draft_preview":
             return None
         if (
             state.stage == "intake"
@@ -116,7 +154,8 @@ class ToolRegistry:
                 "stage": state.stage,
                 "error": (
                     "阶段门禁拦截：当前仍处于立项采集阶段（intake）且尚未确认章节大纲（outline_sections），"
-                    "不能跳过大纲与正文撰写直接导出成品。请先与学生确认学科大类与章节大纲，推进至 drafting/auditing 阶段后再导出。"
+                    "不能跳过大纲与正文撰写直接导出成品。若仅需查看排版效果请传 `delivery_level='draft_preview'`；"
+                    "正式交付请先与学生确认学科大类与章节大纲，推进至 drafting/auditing 阶段后再导出。"
                 ),
             }
         return None
@@ -140,8 +179,25 @@ class ToolRegistry:
             out_path = out_path.with_suffix(expected_ext)
         return out_path
 
-    async def execute(self, name: str, args: dict[str, Any], state: SessionState) -> dict[str, Any]:
+    async def execute(
+        self,
+        name: str,
+        args: dict[str, Any],
+        state: SessionState,
+        *,
+        task_scope: TaskScope | None = None,
+    ) -> dict[str, Any]:
         self.settings.ensure_dirs()
+        effective_scope = task_scope or state.task_scope
+        blocked_scope = enforce_task_scope(
+            effective_scope,
+            tool_name=name,
+            args=args,
+            phase="execute",
+            locked_blocks=[b.model_dump() for b in state.locked_blocks],
+        )
+        if blocked_scope is not None:
+            return blocked_scope
 
         if name == "load_skill":
             skill_name = args.get("skill_name")
@@ -344,6 +400,16 @@ class ToolRegistry:
                 end_page=args.get("end_page"),
             )
 
+        if name == "session_rag_search":
+            res_rag = await asyncio.to_thread(
+                self.rag.search,
+                state.session_id,
+                str(args.get("query", "")),
+                top_k=int(args.get("top_k", 8)),
+                session_upload_dir=self.settings.uploads_dir / state.session_id,
+            )
+            return wrap_untrusted_external_data("session_rag_search", res_rag)
+
         if name == "academic_search":
             res = await search_academic_literature(
                 query=str(args.get("query", "")),
@@ -356,7 +422,18 @@ class ToolRegistry:
                 contact_email=self.settings.academic_contact_email,
             )
             if res.get("ok"):
+                commit_block = enforce_task_scope(
+                    effective_scope,
+                    tool_name="academic_search",
+                    args=args,
+                    phase="commit",
+                )
+                if commit_block is not None:
+                    res["commit_skipped_by_scope"] = True
+                    res["scope_notice"] = commit_block["error"]
+                    return wrap_untrusted_external_data("academic_search", res)
                 for item in res.get("results") or []:
+                    has_auth = bool(item.get("doi") or item.get("source"))
                     ref = state.add_reference(
                         formatted_citation=item.get("formatted_citation", ""),
                         title=item.get("title", ""),
@@ -364,10 +441,15 @@ class ToolRegistry:
                         year=item.get("year"),
                         doi=item.get("doi") or "",
                         source="academic_search",
+                        verification_status="verified" if has_auth else "unverified",
+                        existence_status="verified" if has_auth else "unchecked",
+                        metadata_status="matched" if has_auth else "unchecked",
+                        fulltext_status="abstract_only" if item.get("abstract") else "none",
+                        verification_source=str(item.get("source") or "academic_search"),
                     )
                     item["ref_index"] = ref.ref_index
                 self.store.save_state(state)
-            return res
+            return wrap_untrusted_external_data("academic_search", res)
 
         if name == "textbook_search":
             res = await search_online_textbooks(
@@ -381,6 +463,16 @@ class ToolRegistry:
                 web_search_api_key=self.settings.web_search_api_key,
             )
             if res.get("ok") and bool(args.get("save_top_match", True)):
+                commit_block = enforce_task_scope(
+                    effective_scope,
+                    tool_name="textbook_search",
+                    args=args,
+                    phase="commit",
+                )
+                if commit_block is not None:
+                    res["commit_skipped_by_scope"] = True
+                    res["scope_notice"] = commit_block["error"]
+                    return wrap_untrusted_external_data("textbook_search", res)
                 results_list = res.get("results") or []
                 if results_list:
                     top_book = results_list[0]
@@ -389,6 +481,14 @@ class ToolRegistry:
                         session_upload_dir=self.settings.uploads_dir / state.session_id,
                         citation_style=state.project_meta.citation_style,
                     )
+                    saved_path = imported.get("saved_path") or imported.get("file_path")
+                    if saved_path and Path(saved_path).is_file():
+                        self.file_service.register_file(
+                            session_id=state.session_id,
+                            source_path=saved_path,
+                            user_id=self.store.get_session_user_id(state.session_id),
+                            source="textbook_import",
+                        )
                     ref = state.add_reference(
                         formatted_citation=imported.get("formatted_citation", ""),
                         title=imported.get("title", ""),
@@ -396,6 +496,10 @@ class ToolRegistry:
                         year=imported.get("year"),
                         doi=imported.get("doi") or "",
                         source="academic_search",
+                        verification_status="check_suggested",
+                        existence_status="verified",
+                        metadata_status="matched",
+                        verification_source="textbook_search",
                         verification_note="在线书目与电子书库检索核验教材",
                     )
                     top_book["ref_index"] = ref.ref_index
@@ -404,7 +508,7 @@ class ToolRegistry:
                         "ref_index": ref.ref_index,
                     }
                     self.store.save_state(state)
-            return res
+            return wrap_untrusted_external_data("textbook_search", res)
 
         if name == "verify_references":
             style = args.get("citation_style") or state.project_meta.citation_style
@@ -414,10 +518,21 @@ class ToolRegistry:
                 contact_email=self.settings.academic_contact_email,
             )
             if res.get("ok"):
+                commit_block = enforce_task_scope(
+                    effective_scope,
+                    tool_name="verify_references",
+                    args=args,
+                    phase="commit",
+                )
+                if commit_block is not None:
+                    res["commit_skipped_by_scope"] = True
+                    res["scope_notice"] = commit_block["error"]
+                    return wrap_untrusted_external_data("verify_references", res)
                 for item in res.get("results") or []:
                     auth = item.get("authoritative") or {}
                     claimed = item.get("claimed") or {}
                     issues = [i.get("message", "") for i in (item.get("critical_issues") or []) + (item.get("warning_issues") or [])]
+                    v_stat = item.get("status", "unverifiable")
                     state.add_reference(
                         formatted_citation=item.get("corrected_citation") or claimed.get("raw_citation") or "",
                         title=auth.get("title") or claimed.get("title") or "",
@@ -425,11 +540,15 @@ class ToolRegistry:
                         year=auth.get("year") or claimed.get("year"),
                         doi=auth.get("doi") or claimed.get("doi") or "",
                         source="academic_search" if auth else "user_upload",
-                        verification_status=item.get("status", "unverifiable"),
+                        verification_status=v_stat,
+                        existence_status="verified" if auth else "not_found",
+                        metadata_status="matched" if v_stat == "verified" else ("needs_fix" if v_stat == "needs_fix" else "partial_mismatch"),
+                        verification_source=str(auth.get("source") or "verify_references"),
                         verification_note="；".join(issues[:2]),
+                        force_upgrade=(v_stat == "verified"),
                     )
                 self.store.save_state(state)
-            return res
+            return wrap_untrusted_external_data("verify_references", res)
 
         if name == "profile_dataset":
             file_path_arg = str(args.get("file_path", ""))
@@ -441,19 +560,43 @@ class ToolRegistry:
                 sheet_name=args.get("sheet_name"),
             )
             if res.get("ok"):
-                state.mark_dataset_profiled(file_path_arg)
+                state.mark_dataset_profiled(
+                    file_path_arg,
+                    sha256=str(res.get("sha256") or ""),
+                    actual_sheet_name=str(res.get("actual_sheet_name") or ""),
+                    range_sig=str(res.get("range_sig") or ""),
+                    total_rows=int(res.get("total_rows") or 0),
+                    processed_rows=int(res.get("processed_rows") or 0),
+                    is_truncated=bool(res.get("is_truncated", False)),
+                    calculation_scope=res.get("calculation_scope", "full"),
+                )
+                self.evidences.add_evidence(
+                    session_id=state.session_id,
+                    source_type="dataset_profile",
+                    source_file=str(res.get("file_name") or file_path_arg),
+                    sha256=str(res.get("sha256") or ""),
+                    location=str(res.get("actual_sheet_name") or ""),
+                    total_rows=int(res.get("total_rows") or 0),
+                    processed_rows=int(res.get("processed_rows") or 0),
+                    is_truncated=bool(res.get("is_truncated", False)),
+                    actual_sheet_name=str(res.get("actual_sheet_name") or ""),
+                    calculation_scope=res.get("calculation_scope", "full"),
+                    verification_status="verified",
+                    metadata={"range_sig": res.get("range_sig", ""), "column_count": res.get("column_count", 0)},
+                )
                 self.store.save_state(state)
                 res["profiled_datasets"] = list(state.profiled_datasets)
             return res
 
         if name == "web_search":
-            return await search_web(
+            res_web = await search_web(
                 query=str(args.get("query", "")),
                 provider=self.settings.web_search_provider,
                 api_key=self.settings.web_search_api_key,
                 category=str(args.get("category", "general")),
                 max_results=int(args.get("max_results", 5)),
             )
+            return wrap_untrusted_external_data("web_search", res_web)
 
         if name == "python_sandbox":
             purpose = str(args.get("purpose", "statistics"))
@@ -506,14 +649,11 @@ class ToolRegistry:
             if fresh is not None:
                 for field_name in type(state).model_fields:
                     setattr(state, field_name, getattr(fresh, field_name))
+                # Fix D1 & D9: do NOT self-pass audit_gates or pollute student ProfileStore on agent save_section_draft;
+                # issues remain in pending_verification until independent review re-verifies the new snapshot.
                 if saved.get("resolved_issue_ids"):
                     sync_audit_gates_from_issues(state)
                     self.store.save_state(state)
-                    uid = self.store.get_session_user_id(state.session_id)
-                    resolved_set = set(saved.get("resolved_issue_ids") or [])
-                    for iss in state.review_issues:
-                        if iss.issue_id in resolved_set and iss.status in ("accepted", "user_edited"):
-                            self.profiles.record_memory_from_review_decision(uid, state, iss)
             return {
                 "ok": True,
                 **saved,
@@ -619,6 +759,58 @@ class ToolRegistry:
             blocked = self._check_early_export_gate(state, args)
             if blocked is not None:
                 return blocked
+            delivery_level = str(args.get("delivery_level") or "").strip()
+            if delivery_level == "final_delivery":
+                # Enforce 4-step formal delivery bound strictly to frozen ManuscriptSnapshot
+                if str(args.get("source_markdown") or "").strip() and not bool(args.get("use_saved_drafts", False)):
+                    return {
+                        "ok": False,
+                        "guardrail_blocked": True,
+                        "error": (
+                            "正式交付（final_delivery）禁止另传独立 source_markdown 绕过已审校草稿；"
+                            "请使用已保存草稿的冻结快照执行四步交付，或改用 delivery_level='draft_preview'。"
+                        ),
+                    }
+                def _staged_export_call(
+                    *,
+                    frozen_markdown: str,
+                    target_format: str,
+                    output_path: str,
+                    staging_dir: Path,
+                ) -> dict[str, Any]:
+                    return export_document(
+                        source_markdown="",
+                        frozen_snapshot_markdown=frozen_markdown,
+                        target_format=target_format,
+                        output_path=output_path,
+                        exports_dir=staging_dir,
+                        allowed_roots=self._allowed_read_roots(state.session_id),
+                        template_path=args.get("template_path"),
+                        citation_style=str(args.get("citation_style", state.project_meta.citation_style)),
+                        overwrite_confirmed=True,
+                        state=state,
+                        use_saved_drafts=True,
+                        store=self.store,
+                        delivery_level="final_delivery",
+                    )
+
+                return await asyncio.to_thread(
+                    run_four_step_delivery,
+                    state=state,
+                    store=self.store,
+                    evidence_store=self.evidences,
+                    waiver_store=self.waivers,
+                    uploads_dir=self.settings.uploads_dir,
+                    exports_dir=self.settings.exports_dir,
+                    search_roots=self._allowed_read_roots(state.session_id),
+                    export_callable=_staged_export_call,
+                    delivery_level="final_delivery",
+                    target_format=str(args.get("target_format", "docx")),
+                    output_path=str(args.get("output_path", "output.docx")),
+                    require_visual=bool(args.get("require_visual", False)),
+                )
+
+            eff_level = delivery_level if delivery_level in ("draft_preview", "for_review") else "draft_preview"
             res = await asyncio.to_thread(
                 export_document,
                 source_markdown=str(args.get("source_markdown", "")),
@@ -632,7 +824,9 @@ class ToolRegistry:
                 state=state,
                 use_saved_drafts=bool(args.get("use_saved_drafts", False)),
                 store=self.store,
+                delivery_level=eff_level,
             )
+            res["delivery_level"] = eff_level
             export_stage_warnings: list[str] = []
             if state.stage not in ("auditing", "delivered"):
                 export_stage_warnings.append(
@@ -660,6 +854,16 @@ class ToolRegistry:
                 subtitle=str(args.get("subtitle") or state.project_meta.course_name or ""),
                 overwrite_confirmed=bool(args.get("overwrite_confirmed", False)),
             )
+            if res.get("ok") and state.draft_sections:
+                snap = self.evidences.create_manuscript_snapshot(
+                    state=state,
+                    store=self.store,
+                    search_roots=self._allowed_read_roots(state.session_id),
+                    delivery_level="for_review",
+                )
+                state.pptx_snapshot_id = snap["snapshot_id"]
+                self.store.save_state(state)
+                res["pptx_snapshot_id"] = snap["snapshot_id"]
             pptx_warnings: list[str] = []
             if state.stage not in ("auditing", "delivered") and state.scenario != "polish_and_defense":
                 pptx_warnings.append(

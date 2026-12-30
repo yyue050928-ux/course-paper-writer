@@ -146,6 +146,13 @@ class ProfileStore:
                 ON user_writing_memories(user_id, discipline, status)
                 """
             )
+            cols = {r["name"] for r in conn.execute("PRAGMA table_info(user_writing_memories)").fetchall()}
+            if "source_kind" not in cols:
+                conn.execute(
+                    "ALTER TABLE user_writing_memories ADD COLUMN source_kind TEXT NOT NULL DEFAULT 'legacy_inferred'"
+                )
+            if "scope" not in cols:
+                conn.execute("ALTER TABLE user_writing_memories ADD COLUMN scope TEXT NOT NULL DEFAULT 'global'")
 
     def get_profile(self, user_id: str) -> dict[str, Any]:
         clean_uid = (user_id or "local").strip() or "local"
@@ -428,10 +435,17 @@ class ProfileStore:
         user_id: str,
         state: SessionState,
         issue: ReviewIssue,
+        *,
+        actor: str = "user",
     ) -> dict[str, Any] | None:
-        """Record or reinforce a writing weakness memory ONLY when an issue is accepted or user_edited."""
+        """Record or reinforce a writing weakness memory ONLY for genuine user-authored issues (fixes D9).
+
+        Never attributes Agent-generated drafting errors to the student's personal weakness profile.
+        """
         clean_uid = (user_id or "local").strip() or "local"
-        if issue.status not in ("accepted", "user_edited"):
+        if actor == "agent" or getattr(issue, "origin_kind", "unknown") == "agent_draft":
+            return None
+        if issue.status not in ("accepted", "user_edited", "verified"):
             return None
 
         profile = self.get_profile(clean_uid)

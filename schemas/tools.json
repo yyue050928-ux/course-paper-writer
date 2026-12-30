@@ -703,13 +703,46 @@
             "default": "gbt7714",
             "description": "参考文献排版样式。"
           },
+          "delivery_level": {
+            "type": "string",
+            "enum": ["draft_preview", "for_review", "final_delivery"],
+            "default": "draft_preview",
+            "description": "交付分级：draft_preview（草稿预览，不阻断门禁）、for_review（送审版）、final_delivery（正式交付，强制走冻结快照与四步验收）。"
+          },
+          "require_visual": {
+            "type": "boolean",
+            "default": false,
+            "description": "是否在文件验收阶段尝试执行视觉渲染检查（需要 LibreOffice/PyMuPDF 环境）。"
+          },
           "overwrite_confirmed": {
             "type": "boolean",
             "default": false,
-            "description": "安全防误覆盖标志：仅在用户已明确同意覆盖已有文件时才可设为 true。"
+            "description": "安全防误覆盖标志：由服务端审批流程写入，模型不可自行赋值。"
           }
         },
         "required": ["target_format", "output_path"],
+        "additionalProperties": false
+      }
+    },
+    {
+      "name": "session_rag_search",
+      "description": "在当前会话已上传的全部课程资料（PDF/DOCX/PPTX/XLSX/TXT/MD/代码等）中执行轻量跨文档全文检索（SQLite FTS5 + 中文二元分词 + 多文件均衡重排），返回带精确页码/章节/Sheet定位与文件哈希的原文片段。",
+      "parameters": {
+        "type": "object",
+        "properties": {
+          "query": {
+            "type": "string",
+            "description": "检索关键词或问题短语（支持中英文混合）。"
+          },
+          "top_k": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 20,
+            "default": 8,
+            "description": "返回的最多原文片段条数。"
+          }
+        },
+        "required": ["query"],
         "additionalProperties": false
       }
     },

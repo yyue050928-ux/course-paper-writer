@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "course-paper-writer"
-version = "0.4.10"
+version = "0.2.0"
 description = "Undergraduate coursework academic & engineering writing agent (term papers, lab reports, course design)."
 readme = "README.md"
 license = { file = "LICENSE" }
@@ -53,4 +53,4 @@ where = ["src"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
-pythonpath = ["src"]
+pythonpath = ["src", "."]

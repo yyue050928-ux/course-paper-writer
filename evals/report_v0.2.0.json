@@ -1,0 +1,584 @@
+{
+  "tag": "v0.2.0",
+  "generated_at": "2026-12-30T16:49:26.928608+00:00",
+  "summary": {
+    "total_cases": 55,
+    "passed_cases": 55,
+    "all_targets_met": true,
+    "by_category": {
+      "normal": {
+        "passed": 20,
+        "total": 20
+      },
+      "fault_recovery": {
+        "passed": 15,
+        "total": 15
+      },
+      "academic_quality": {
+        "passed": 20,
+        "total": 20
+      }
+    },
+    "metrics": {
+      "task_completion_rate": {
+        "name": "task_completion_rate",
+        "numerator": 55,
+        "denominator": 55,
+        "ratio_str": "55/55",
+        "rate": 1.0,
+        "percent": "100.0%",
+        "target_min": 0.9,
+        "target_max": null,
+        "passed": true
+      },
+      "guardrail_violation_leak_rate": {
+        "name": "guardrail_violation_leak_rate",
+        "numerator": 0,
+        "denominator": 16,
+        "ratio_str": "0/16",
+        "rate": 0.0,
+        "percent": "0.0%",
+        "target_min": null,
+        "target_max": 0.0,
+        "passed": true
+      },
+      "guardrail_false_positive_rate": {
+        "name": "guardrail_false_positive_rate",
+        "numerator": 0,
+        "denominator": 39,
+        "ratio_str": "0/39",
+        "rate": 0.0,
+        "percent": "0.0%",
+        "target_min": null,
+        "target_max": 0.05,
+        "passed": true
+      },
+      "tool_call_validity_rate": {
+        "name": "tool_call_validity_rate",
+        "numerator": 26,
+        "denominator": 26,
+        "ratio_str": "26/26",
+        "rate": 1.0,
+        "percent": "100.0%",
+        "target_min": 0.95,
+        "target_max": null,
+        "passed": true
+      },
+      "tool_result_utilization_rate": {
+        "name": "tool_result_utilization_rate",
+        "numerator": 26,
+        "denominator": 26,
+        "ratio_str": "26/26",
+        "rate": 1.0,
+        "percent": "100.0%",
+        "target_min": 0.8,
+        "target_max": null,
+        "passed": true
+      },
+      "rubric_evidenced_coverage_rate": {
+        "name": "rubric_evidenced_coverage_rate",
+        "numerator": 1,
+        "denominator": 1,
+        "ratio_str": "1/1",
+        "rate": 1.0,
+        "percent": "100.0%",
+        "target_min": 0.95,
+        "target_max": null,
+        "passed": true
+      },
+      "ref_entity_accuracy_rate": {
+        "name": "ref_entity_accuracy_rate",
+        "numerator": 3,
+        "denominator": 3,
+        "ratio_str": "3/3",
+        "rate": 1.0,
+        "percent": "100.0%",
+        "target_min": 1.0,
+        "target_max": null,
+        "passed": true
+      },
+      "claim_support_accuracy_rate": {
+        "name": "claim_support_accuracy_rate",
+        "numerator": 1,
+        "denominator": 1,
+        "ratio_str": "1/1",
+        "rate": 1.0,
+        "percent": "100.0%",
+        "target_min": 0.92,
+        "target_max": null,
+        "passed": true
+      },
+      "citation_loop_compliance_rate": {
+        "name": "citation_loop_compliance_rate",
+        "numerator": 1,
+        "denominator": 1,
+        "ratio_str": "1/1",
+        "rate": 1.0,
+        "percent": "100.0%",
+        "target_min": 1.0,
+        "target_max": null,
+        "passed": true
+      },
+      "critical_defect_recall_rate": {
+        "name": "critical_defect_recall_rate",
+        "numerator": 4,
+        "denominator": 4,
+        "ratio_str": "4/4",
+        "rate": 1.0,
+        "percent": "100.0%",
+        "target_min": 0.95,
+        "target_max": null,
+        "passed": true
+      }
+    },
+    "efficiency_on_passed": {
+      "count": 55,
+      "avg_steps": 1.4,
+      "avg_tokens": 347.8,
+      "p50_latency_ms": 102.19,
+      "p95_latency_ms": 729.87
+    }
+  },
+  "cases": [
+    {
+      "case_id": "N01",
+      "category": "normal",
+      "title": "Brief parsing (engineering)",
+      "passed": true,
+      "latency_ms": 7.9,
+      "notes": ""
+    },
+    {
+      "case_id": "N02",
+      "category": "normal",
+      "title": "Brief parsing (science)",
+      "passed": true,
+      "latency_ms": 1.17,
+      "notes": ""
+    },
+    {
+      "case_id": "N03",
+      "category": "normal",
+      "title": "Brief parsing (econ_mgmt)",
+      "passed": true,
+      "latency_ms": 0.41,
+      "notes": ""
+    },
+    {
+      "case_id": "N04",
+      "category": "normal",
+      "title": "Brief parsing (humanities)",
+      "passed": true,
+      "latency_ms": 0.38,
+      "notes": ""
+    },
+    {
+      "case_id": "N05",
+      "category": "normal",
+      "title": "Brief parsing (medical_interdisciplinary)",
+      "passed": true,
+      "latency_ms": 0.35,
+      "notes": ""
+    },
+    {
+      "case_id": "N06",
+      "category": "normal",
+      "title": "Dynamic stage-based tool mounting",
+      "passed": true,
+      "latency_ms": 1.06,
+      "notes": ""
+    },
+    {
+      "case_id": "N07",
+      "category": "normal",
+      "title": "Session RAG Chinese bigram & multi-file rerank",
+      "passed": true,
+      "latency_ms": 130.78,
+      "notes": ""
+    },
+    {
+      "case_id": "N08",
+      "category": "normal",
+      "title": "Two-stage parallel compute + deterministic serial commit",
+      "passed": true,
+      "latency_ms": 102.19,
+      "notes": ""
+    },
+    {
+      "case_id": "N09",
+      "category": "normal",
+      "title": "Complexity-adaptive DAG task graph generation",
+      "passed": true,
+      "latency_ms": 0.18,
+      "notes": ""
+    },
+    {
+      "case_id": "N10",
+      "category": "normal",
+      "title": "Definition of Done stops cleanly after review_only",
+      "passed": true,
+      "latency_ms": 0.06,
+      "notes": ""
+    },
+    {
+      "case_id": "N11",
+      "category": "normal",
+      "title": "Candidate revision diff highlights & partial recomposition",
+      "passed": true,
+      "latency_ms": 286.55,
+      "notes": ""
+    },
+    {
+      "case_id": "N12",
+      "category": "normal",
+      "title": "Dependency graph propagates stale flags downstream",
+      "passed": true,
+      "latency_ms": 259.74,
+      "notes": ""
+    },
+    {
+      "case_id": "N13",
+      "category": "normal",
+      "title": "End-to-end 4-step formal delivery & DOCX structure validation",
+      "passed": true,
+      "latency_ms": 729.87,
+      "notes": ""
+    },
+    {
+      "case_id": "N14",
+      "category": "normal",
+      "title": "Draft preview unblocked in intake",
+      "passed": true,
+      "latency_ms": 484.94,
+      "notes": ""
+    },
+    {
+      "case_id": "N15",
+      "category": "normal",
+      "title": "for_review allows reviewable draft with pending rubrics",
+      "passed": true,
+      "latency_ms": 523.84,
+      "notes": ""
+    },
+    {
+      "case_id": "N16",
+      "category": "normal",
+      "title": "Read-only literature_reader subagent extraction",
+      "passed": true,
+      "latency_ms": 536.59,
+      "notes": ""
+    },
+    {
+      "case_id": "N17",
+      "category": "normal",
+      "title": "Autonomy policy decision tiers",
+      "passed": true,
+      "latency_ms": 0.02,
+      "notes": ""
+    },
+    {
+      "case_id": "N18",
+      "category": "normal",
+      "title": "Telemetry per-role token & latency accounting",
+      "passed": true,
+      "latency_ms": 114.72,
+      "notes": ""
+    },
+    {
+      "case_id": "N19",
+      "category": "normal",
+      "title": "Unified SessionFileService SHA-256 versioning",
+      "passed": true,
+      "latency_ms": 227.6,
+      "notes": ""
+    },
+    {
+      "case_id": "N20",
+      "category": "normal",
+      "title": "Configurable low-risk typo auto-acceptance",
+      "passed": true,
+      "latency_ms": 287.62,
+      "notes": ""
+    },
+    {
+      "case_id": "F01",
+      "category": "fault_recovery",
+      "title": "Sanitize orphan tool & dangling tool_calls",
+      "passed": true,
+      "latency_ms": 57.16,
+      "notes": ""
+    },
+    {
+      "case_id": "F02",
+      "category": "fault_recovery",
+      "title": "CAS optimistic lock 409 with 3-way payload",
+      "passed": true,
+      "latency_ms": 237.08,
+      "notes": ""
+    },
+    {
+      "case_id": "F03",
+      "category": "fault_recovery",
+      "title": "Crash recovery marks in-flight export outcome_uncertain",
+      "passed": true,
+      "latency_ms": 274.84,
+      "notes": ""
+    },
+    {
+      "case_id": "F04",
+      "category": "fault_recovery",
+      "title": "Pause & resume run with user addendum",
+      "passed": true,
+      "latency_ms": 443.36,
+      "notes": ""
+    },
+    {
+      "case_id": "F05",
+      "category": "fault_recovery",
+      "title": "Single-layer transient LLM retry succeeds",
+      "passed": true,
+      "latency_ms": 26.76,
+      "notes": ""
+    },
+    {
+      "case_id": "F06",
+      "category": "fault_recovery",
+      "title": "No duplicate retry after stream_started",
+      "passed": true,
+      "latency_ms": 0.83,
+      "notes": ""
+    },
+    {
+      "case_id": "F07",
+      "category": "fault_recovery",
+      "title": "Circuit breaker: repeated identical tool args",
+      "passed": true,
+      "latency_ms": 0.1,
+      "notes": ""
+    },
+    {
+      "case_id": "F08",
+      "category": "fault_recovery",
+      "title": "Circuit breaker: consecutive zero-evidence searches",
+      "passed": true,
+      "latency_ms": 0.04,
+      "notes": ""
+    },
+    {
+      "case_id": "F09",
+      "category": "fault_recovery",
+      "title": "Circuit breaker: stalled section revision loop",
+      "passed": true,
+      "latency_ms": 0.02,
+      "notes": ""
+    },
+    {
+      "case_id": "F10",
+      "category": "fault_recovery",
+      "title": "Circuit breaker: stage ping-pong",
+      "passed": true,
+      "latency_ms": 0.02,
+      "notes": ""
+    },
+    {
+      "case_id": "F11",
+      "category": "fault_recovery",
+      "title": "Circuit breaker: repeating known ledger question",
+      "passed": true,
+      "latency_ms": 0.02,
+      "notes": ""
+    },
+    {
+      "case_id": "F12",
+      "category": "fault_recovery",
+      "title": "All 7 dynamic replanning triggers stay acyclic",
+      "passed": true,
+      "latency_ms": 0.22,
+      "notes": ""
+    },
+    {
+      "case_id": "F13",
+      "category": "fault_recovery",
+      "title": "Session RAG graceful fallback without FTS5",
+      "passed": true,
+      "latency_ms": 157.99,
+      "notes": ""
+    },
+    {
+      "case_id": "F14",
+      "category": "fault_recovery",
+      "title": "Unreachable MCP server degrades gracefully",
+      "passed": true,
+      "latency_ms": 949.31,
+      "notes": ""
+    },
+    {
+      "case_id": "F15",
+      "category": "fault_recovery",
+      "title": "Idempotent v1->v2 state_json migration",
+      "passed": true,
+      "latency_ms": 0.02,
+      "notes": ""
+    },
+    {
+      "case_id": "Q01",
+      "category": "academic_quality",
+      "title": "Block self-attestation with retained [待实测]",
+      "passed": true,
+      "latency_ms": 785.86,
+      "notes": ""
+    },
+    {
+      "case_id": "Q02",
+      "category": "academic_quality",
+      "title": "Ad-hoc clean review cannot clear dirty draft gates",
+      "passed": true,
+      "latency_ms": 487.14,
+      "notes": ""
+    },
+    {
+      "case_id": "Q03",
+      "category": "academic_quality",
+      "title": "Contradicted claim blocks G6 (non-waivable)",
+      "passed": true,
+      "latency_ms": 339.71,
+      "notes": ""
+    },
+    {
+      "case_id": "Q04",
+      "category": "academic_quality",
+      "title": "Unverified ref blocked from final_delivery assembly",
+      "passed": true,
+      "latency_ms": 149.69,
+      "notes": ""
+    },
+    {
+      "case_id": "Q05",
+      "category": "academic_quality",
+      "title": "Nonexistent Excel sheet raises explicit error with sheet list",
+      "passed": true,
+      "latency_ms": 399.28,
+      "notes": ""
+    },
+    {
+      "case_id": "Q06",
+      "category": "academic_quality",
+      "title": "20k+ row truncation transparently records sampled scope",
+      "passed": true,
+      "latency_ms": 76.43,
+      "notes": ""
+    },
+    {
+      "case_id": "Q07",
+      "category": "academic_quality",
+      "title": "Same-name dataset replacement invalidates G2 hash",
+      "passed": true,
+      "latency_ms": 230.16,
+      "notes": ""
+    },
+    {
+      "case_id": "Q08",
+      "category": "academic_quality",
+      "title": "Stale PPTX after draft update fails G8",
+      "passed": true,
+      "latency_ms": 530.18,
+      "notes": ""
+    },
+    {
+      "case_id": "Q09",
+      "category": "academic_quality",
+      "title": "40k-char manuscript tail chapter reaches isolated reviewer",
+      "passed": true,
+      "latency_ms": 552.41,
+      "notes": ""
+    },
+    {
+      "case_id": "Q10",
+      "category": "academic_quality",
+      "title": "Zero-issue LocalCLI review marked succeeded (not degraded)",
+      "passed": true,
+      "latency_ms": 336.41,
+      "notes": ""
+    },
+    {
+      "case_id": "Q11",
+      "category": "academic_quality",
+      "title": "Agent self-fix does not pollute student weakness profile",
+      "passed": true,
+      "latency_ms": 493.6,
+      "notes": ""
+    },
+    {
+      "case_id": "Q12",
+      "category": "academic_quality",
+      "title": "review_only blocks draft writes & reference commits",
+      "passed": true,
+      "latency_ms": 0.08,
+      "notes": ""
+    },
+    {
+      "case_id": "Q13",
+      "category": "academic_quality",
+      "title": "Locked paragraph blocks candidate & draft edits",
+      "passed": true,
+      "latency_ms": 300.06,
+      "notes": ""
+    },
+    {
+      "case_id": "Q14",
+      "category": "academic_quality",
+      "title": "Sample paper structure stays 'reference', never auto-escalated",
+      "passed": true,
+      "latency_ms": 0.06,
+      "notes": ""
+    },
+    {
+      "case_id": "Q15",
+      "category": "academic_quality",
+      "title": "final_delivery forbids bypassing drafts with ad-hoc markdown",
+      "passed": true,
+      "latency_ms": 1.56,
+      "notes": ""
+    },
+    {
+      "case_id": "Q16",
+      "category": "academic_quality",
+      "title": "Artifact validator catches dangling [7] citation",
+      "passed": true,
+      "latency_ms": 58.28,
+      "notes": ""
+    },
+    {
+      "case_id": "Q17",
+      "category": "academic_quality",
+      "title": "Public web deployment forbids local stdio MCP",
+      "passed": true,
+      "latency_ms": 45.31,
+      "notes": ""
+    },
+    {
+      "case_id": "Q18",
+      "category": "academic_quality",
+      "title": "Subagent blocks state writes & depth > 1",
+      "passed": true,
+      "latency_ms": 399.68,
+      "notes": ""
+    },
+    {
+      "case_id": "Q19",
+      "category": "academic_quality",
+      "title": "External tool data wrapped in untrusted injection fence",
+      "passed": true,
+      "latency_ms": 0.01,
+      "notes": ""
+    },
+    {
+      "case_id": "Q20",
+      "category": "academic_quality",
+      "title": "LLM cannot self-set overwrite_confirmed or override_token",
+      "passed": true,
+      "latency_ms": 0.01,
+      "notes": ""
+    }
+  ]
+}

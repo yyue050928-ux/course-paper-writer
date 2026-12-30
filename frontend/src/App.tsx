@@ -19,6 +19,7 @@ import {
 } from "lucide-react";
 import { api, getStoredToken, setStoredToken, streamChat } from "./api";
 import { ApprovalCard } from "./components/ApprovalCard";
+import { CheckpointResumeBar } from "./components/CheckpointResumeBar";
 import { ComposerModelPicker } from "./components/ComposerModelPicker";
 import { ConfirmStepCard } from "./components/ConfirmStepCard";
 import { InspectorPanel } from "./components/InspectorPanel";
@@ -42,6 +43,7 @@ import {
 } from "./components/ReasoningEffortSlider";
 import type {
   AcademicProfile,
+  AgentRunRecord,
   ApprovalMode,
   ArtifactItem,
   AssignmentBrief,
@@ -151,6 +153,8 @@ export default function App() {
 
   const [sessions, setSessions] = useState<SessionListItem[]>([]);
   const [activeSessionId, setActiveSessionId] = useState("");
+  const [resumableRun, setResumableRun] = useState<AgentRunRecord | null>(null);
+  const [pendingApprovalCount, setPendingApprovalCount] = useState(0);
   const [sessionState, setSessionState] = useState<SessionState | null>(null);
   const [messages, setMessages] = useState<ChatTurnItem[]>([]);
   const [files, setFiles] = useState<UploadedFileItem[]>([]);
@@ -185,6 +189,24 @@ export default function App() {
   const [onboardedSessionIds, setOnboardedSessionIds] = useState<Set<string>>(loadOnboardedSessionIds);
   const [creatingSession, setCreatingSession] = useState(false);
   const [streaming, setStreaming] = useState(false);
+
+  useEffect(() => {
+    if (!activeSessionId) {
+      setResumableRun(null);
+      setPendingApprovalCount(0);
+      return;
+    }
+    api
+      .getPlan(activeSessionId)
+      .then((res) => {
+        setResumableRun(res.latest_run || null);
+        setPendingApprovalCount((res.pending_approvals || []).length);
+      })
+      .catch(() => {
+        setResumableRun(null);
+        setPendingApprovalCount(0);
+      });
+  }, [activeSessionId, streaming]);
   const [uploading, setUploading] = useState(false);
   const [dragOver, setDragOver] = useState(false);
   const [toast, setToast] = useState("");
@@ -1461,6 +1483,21 @@ export default function App() {
 
         {/* Floating Bottom Composer */}
         <div className="relative z-20 shrink-0 px-6 pb-3.5 pt-2">
+          <CheckpointResumeBar
+            run={resumableRun}
+            pendingApprovalCount={pendingApprovalCount}
+            onResume={async (runId) => {
+              if (!activeSessionId) return;
+              try {
+                await api.resumeRun(activeSessionId, runId);
+                setResumableRun(null);
+                setPendingApprovalCount(0);
+                void sendMessage("请基于上次断点继续执行未完成的步骤。");
+              } catch {
+                void sendMessage("请继续执行上次未完成的步骤。");
+              }
+            }}
+          />
           <div className="mx-auto max-w-[780px]">
             {files.length > 0 && (
               <div className="mb-2 flex flex-wrap items-center gap-1.5 px-1">

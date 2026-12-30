@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import re
+import shutil
 import sqlite3
 import uuid
 from contextlib import contextmanager
@@ -12,6 +13,11 @@ from pathlib import Path
 from typing import Any, Iterator, Literal
 
 from pydantic import BaseModel, Field, model_validator
+
+from course_paper_writer.session_runtime import StateConflictError
+from course_paper_writer.task_scope import TaskScope
+
+CURRENT_SCHEMA_VERSION = 2
 
 ScenarioType = Literal["term_paper", "lab_report", "course_design", "polish_and_defense"]
 DisciplineType = Literal[
@@ -46,9 +52,28 @@ SkillName = Literal[
 ]
 StageType = Literal["intake", "grounding", "outline_review", "drafting", "auditing", "delivered"]
 CitationStyle = Literal["gbt7714", "apa", "ieee"]
-VerificationStatus = Literal["unverified", "verified", "check_suggested", "needs_fix", "unverifiable"]
+VerificationStatus = Literal[
+    "unverified",
+    "verified",
+    "check_suggested",
+    "needs_fix",
+    "unverifiable",
+    "legacy_unverified_needs_check",
+]
+ExistenceStatus = Literal["unchecked", "verified", "not_found", "unverifiable"]
+MetadataStatus = Literal["unchecked", "matched", "partial_mismatch", "needs_fix"]
+FulltextStatus = Literal["none", "abstract_only", "fulltext_accessible"]
+RequirementSourceType = Literal[
+    "assignment_brief",
+    "rubric",
+    "teacher_notice",
+    "sample_paper",
+    "user_outline",
+]
+RequirementLevel = Literal["mandatory", "recommended", "reference"]
+DisciplineConfirmedBy = Literal["", "user", "legacy", "auto_fallback"]
 AuditGateId = Literal["logic", "evidence_refs", "narrative_deai", "format_consistency"]
-AuditGateStatus = Literal["pending", "passed", "warning", "failed"]
+AuditGateStatus = Literal["pending", "passed", "warning", "failed", "waived", "not_applicable"]
 RubricCoverageStatus = Literal["uncovered", "planned", "partial", "covered"]
 DeliverableKind = Literal["paper", "code", "slides", "dataset", "appendix", "other"]
 DraftSectionStatus = Literal["drafting", "drafted", "revised", "approved"]
@@ -60,8 +85,20 @@ ReviewDimension = Literal[
     "rubric_gap",
 ]
 ReviewSeverity = Literal["critical", "major", "minor"]
-ReviewIssueStatus = Literal["open", "accepted", "user_edited", "dismissed"]
+ReviewIssueStatus = Literal[
+    "open",
+    "proposed_fix",
+    "pending_verification",
+    "verified",
+    "reopened",
+    "accepted",
+    "user_edited",
+    "dismissed",
+    "user_dismissed",
+    "legacy_accepted_unverified",
+]
 ReviewIssueSource = Literal["isolated_reviewer", "active_agent", "user"]
+DeliveryLevel = Literal["draft_preview", "for_review", "final_delivery"]
 
 
 def estimate_academic_word_count(markdown_text: str) -> int:
@@ -138,6 +175,7 @@ class ProjectMeta(BaseModel):
     course_name: str = ""
     discipline: DisciplineType = ""
     discipline_confirmed: bool = False
+    discipline_confirmed_by: DisciplineConfirmedBy = ""
     onboarding_completed: bool = False
     major: str = ""
     title: str = ""
@@ -189,9 +227,19 @@ class RubricItem(BaseModel):
     coverage_status: RubricCoverageStatus = "uncovered"
     covered: bool = False
     evidence_pointer: str = ""
+    source_type: RequirementSourceType = "rubric"
+    source_location: str = ""
+    requirement_level: RequirementLevel = "mandatory"
+    effective_date: str = ""
+    supersedes: str = ""
+    confirmed_by_user: bool = False
+    evidence_stale: bool = False
 
     @model_validator(mode="after")
     def _sync_coverage_flags(self) -> "RubricItem":
+        # Prevent sample_paper references from being mistakenly escalated into mandatory hard gates
+        if self.source_type == "sample_paper" and not self.confirmed_by_user and self.requirement_level == "mandatory":
+            self.requirement_level = "reference"
         if self.coverage_status == "covered":
             self.covered = True
         elif self.coverage_status in ("planned", "partial"):
@@ -231,8 +279,33 @@ class VerifiedReference(BaseModel):
     doi: str = ""
     formatted_citation: str
     source: Literal["academic_search", "user_upload", "web_standard"] = "academic_search"
-    verification_status: VerificationStatus = "verified"
+    verification_status: VerificationStatus = "unverified"
     verification_note: str = ""
+    existence_status: ExistenceStatus = "unchecked"
+    metadata_status: MetadataStatus = "unchecked"
+    fulltext_status: FulltextStatus = "none"
+    verified_at: str = ""
+    verification_source: str = ""
+
+
+class LockedBlock(BaseModel):
+    block_id: str
+    section_id: str
+    text: str
+    reason: str = ""
+    locked_at: str = ""
+
+
+class DatasetProfileRecord(BaseModel):
+    file_name: str
+    sha256: str = ""
+    actual_sheet_name: str = ""
+    range_sig: str = ""
+    total_rows: int = 0
+    processed_rows: int = 0
+    is_truncated: bool = False
+    calculation_scope: Literal["full", "sampled", "filtered"] = "full"
+    profiled_at: str = ""
 
 
 class PlaceholderItem(BaseModel):
@@ -271,19 +344,82 @@ class ReviewIssue(BaseModel):
     status: ReviewIssueStatus = "open"
     decision_note: str = ""
     source: ReviewIssueSource = "isolated_reviewer"
+    review_run_id: str = ""
+    snapshot_id: str = ""
+    origin_kind: Literal["user_draft", "agent_draft", "unknown"] = "unknown"
     created_at: str = ""
     resolved_at: str = ""
+
+
+def migrate_legacy_state_dict(raw: dict[str, Any]) -> dict[str, Any]:
+    """Idempotent v1 -> v2 SessionState migration (v2.2 §10.3)."""
+    data = dict(raw)
+    ver = int(data.get("schema_version") or 1)
+    if ver >= CURRENT_SCHEMA_VERSION:
+        return data
+
+    # 1. Legacy discipline_confirmed without explicit actor -> mark 'legacy'
+    pm = data.get("project_meta")
+    if isinstance(pm, dict):
+        pm_copy = dict(pm)
+        if pm_copy.get("discipline_confirmed") and not pm_copy.get("discipline_confirmed_by"):
+            pm_copy["discipline_confirmed_by"] = "legacy"
+        data["project_meta"] = pm_copy
+
+    # 2. Legacy ReviewIssue status='accepted' -> 'legacy_accepted_unverified'
+    raw_issues = data.get("review_issues")
+    if isinstance(raw_issues, list):
+        migrated_issues: list[Any] = []
+        for item in raw_issues:
+            if isinstance(item, dict) and item.get("status") == "accepted":
+                ic = dict(item)
+                ic["status"] = "legacy_accepted_unverified"
+                migrated_issues.append(ic)
+            else:
+                migrated_issues.append(item)
+        data["review_issues"] = migrated_issues
+
+    # 3. Legacy references defaulting to 'verified' without verified_at/verification_source
+    raw_refs = data.get("verified_references")
+    if isinstance(raw_refs, list):
+        migrated_refs: list[Any] = []
+        for item in raw_refs:
+            if (
+                isinstance(item, dict)
+                and item.get("verification_status", "verified") == "verified"
+                and not item.get("verified_at")
+                and not item.get("verification_source")
+            ):
+                rc = dict(item)
+                rc["verification_status"] = "legacy_unverified_needs_check"
+                migrated_refs.append(rc)
+            else:
+                migrated_refs.append(item)
+        data["verified_references"] = migrated_refs
+
+    data["schema_version"] = CURRENT_SCHEMA_VERSION
+    data.setdefault("state_revision", 1)
+    return data
 
 
 class SessionState(BaseModel):
     """Global Consistency Ledger matching schemas/session_state.schema.json."""
 
     session_id: str = Field(default_factory=lambda: uuid.uuid4().hex[:12])
+    schema_version: int = CURRENT_SCHEMA_VERSION
+    state_revision: int = 1
     scenario: ScenarioType | None = None
     loaded_skills: list[SkillName] = Field(default_factory=list)
     pinned_skill: SkillName | None = None
     stage: StageType = "intake"
+    task_scope: TaskScope | None = None
     profiled_datasets: list[str] = Field(default_factory=list)
+    profiled_dataset_records: list[DatasetProfileRecord] = Field(default_factory=list)
+    locked_blocks: list[LockedBlock] = Field(default_factory=list)
+    active_snapshot_id: str = ""
+    latest_review_run_id: str = ""
+    latest_delivery_id: str = ""
+    pptx_snapshot_id: str = ""
     project_meta: ProjectMeta = Field(default_factory=ProjectMeta)
     assignment_brief: AssignmentBrief | None = None
     rubric_items: list[RubricItem] = Field(default_factory=list)
@@ -351,7 +487,18 @@ class SessionState(BaseModel):
         if skill_name not in self.loaded_skills:
             self.loaded_skills.append(skill_name)
 
-    def mark_dataset_profiled(self, file_path: str) -> None:
+    def mark_dataset_profiled(
+        self,
+        file_path: str,
+        *,
+        sha256: str = "",
+        actual_sheet_name: str = "",
+        range_sig: str = "",
+        total_rows: int = 0,
+        processed_rows: int = 0,
+        is_truncated: bool = False,
+        calculation_scope: Literal["full", "sampled", "filtered"] = "full",
+    ) -> None:
         cleaned = str(file_path or "").strip().replace("\\", "/")
         if not cleaned:
             return
@@ -359,6 +506,25 @@ class SessionState(BaseModel):
         for token in (basename, cleaned):
             if token and token not in self.profiled_datasets:
                 self.profiled_datasets.append(token)
+        rec = DatasetProfileRecord(
+            file_name=basename,
+            sha256=sha256,
+            actual_sheet_name=actual_sheet_name,
+            range_sig=range_sig,
+            total_rows=total_rows,
+            processed_rows=processed_rows,
+            is_truncated=is_truncated,
+            calculation_scope=calculation_scope,
+            profiled_at=datetime.now(timezone.utc).isoformat(),
+        )
+        updated = False
+        for idx, existing in enumerate(self.profiled_dataset_records):
+            if existing.file_name.lower() == basename.lower() and existing.actual_sheet_name == actual_sheet_name:
+                self.profiled_dataset_records[idx] = rec
+                updated = True
+                break
+        if not updated:
+            self.profiled_dataset_records.append(rec)
 
     def add_reference(
         self,
@@ -369,18 +535,51 @@ class SessionState(BaseModel):
         year: int | None = None,
         doi: str = "",
         source: Literal["academic_search", "user_upload", "web_standard"] = "academic_search",
-        verification_status: VerificationStatus = "verified",
+        verification_status: VerificationStatus = "unverified",
         verification_note: str = "",
+        existence_status: ExistenceStatus | None = None,
+        metadata_status: MetadataStatus | None = None,
+        fulltext_status: FulltextStatus | None = None,
+        verification_source: str = "",
+        force_upgrade: bool = False,
     ) -> VerifiedReference:
+        """Add or update a reference without defaulting to verified or overwriting needs_fix (fixes D4)."""
         norm_doi = doi.strip().lower()
         norm_title = title.strip().lower()
+        now_iso = datetime.now(timezone.utc).isoformat()
+        eff_exist: ExistenceStatus = existence_status or (
+            "verified" if verification_status == "verified" else "unchecked"
+        )
+        eff_meta: MetadataStatus = metadata_status or (
+            "matched"
+            if verification_status == "verified"
+            else ("needs_fix" if verification_status == "needs_fix" else "unchecked")
+        )
+        eff_fulltext: FulltextStatus = fulltext_status or "none"
+
         for existing in self.verified_references:
             if (norm_doi and existing.doi.strip().lower() == norm_doi) or (
                 norm_title and existing.title.strip().lower() == norm_title
             ):
+                # Never overwrite an existing needs_fix with a lower/unforced registration
+                if existing.verification_status == "needs_fix" and verification_status != "needs_fix" and not force_upgrade:
+                    if verification_note and verification_note not in existing.verification_note:
+                        existing.verification_note = f"{existing.verification_note}；{verification_note}".strip("；")
+                    return existing
                 if formatted_citation:
                     existing.formatted_citation = formatted_citation
-                existing.verification_status = verification_status
+                if existing.verification_status != "verified" or verification_status == "needs_fix" or force_upgrade:
+                    existing.verification_status = verification_status
+                if existence_status is not None or (verification_status == "verified" and existing.existence_status == "unchecked"):
+                    existing.existence_status = eff_exist
+                if metadata_status is not None or verification_status in ("verified", "needs_fix"):
+                    existing.metadata_status = eff_meta
+                if fulltext_status is not None:
+                    existing.fulltext_status = eff_fulltext
+                if verification_status == "verified":
+                    existing.verified_at = now_iso
+                    if verification_source:
+                        existing.verification_source = verification_source
                 if verification_note:
                     existing.verification_note = verification_note
                 return existing
@@ -395,6 +594,11 @@ class SessionState(BaseModel):
             source=source,
             verification_status=verification_status,
             verification_note=verification_note,
+            existence_status=eff_exist,
+            metadata_status=eff_meta,
+            fulltext_status=eff_fulltext,
+            verified_at=now_iso if verification_status == "verified" else "",
+            verification_source=verification_source or (source if verification_status == "verified" else ""),
         )
         self.verified_references.append(ref)
         return ref
@@ -588,7 +792,7 @@ class SessionState(BaseModel):
         dismissed_sigs: set[tuple[str, str, str]] = {
             (iss.dimension, iss.section_id, iss.problem.strip()[:32])
             for iss in kept
-            if iss.status == "dismissed"
+            if iss.status in ("dismissed", "user_dismissed")
         }
         next_num = 1
 
@@ -709,13 +913,49 @@ class SQLiteSessionStore:
             conn.close()
 
     def _init_db(self) -> None:
+        # Automatic pre-migration backup when upgrading an existing v1 SQLite database (v2.2 §10.3)
+        existed_before = self.db_path.is_file() and self.db_path.stat().st_size > 0
+        if existed_before:
+            need_backup = False
+            try:
+                chk = sqlite3.connect(self.db_path, timeout=10.0)
+                try:
+                    tables = {
+                        r[0]
+                        for r in chk.execute("SELECT name FROM sqlite_master WHERE type='table'").fetchall()
+                    }
+                    if "sessions" in tables:
+                        if "schema_version" not in tables:
+                            need_backup = True
+                        else:
+                            row_v = chk.execute("SELECT MAX(version) FROM schema_version").fetchone()
+                            if not row_v or int(row_v[0] or 0) < CURRENT_SCHEMA_VERSION:
+                                need_backup = True
+                finally:
+                    chk.close()
+            except Exception:
+                need_backup = False
+            if need_backup:
+                ts = datetime.now(timezone.utc).strftime("%Y%m%d%H%M%S")
+                bak = self.db_path.with_name(f"{self.db_path.name}.bak.{ts}")
+                try:
+                    shutil.copy2(self.db_path, bak)
+                except OSError:
+                    pass
+
         with self._connect() as conn:
             conn.executescript(
                 """
+                CREATE TABLE IF NOT EXISTS schema_version (
+                    version INTEGER PRIMARY KEY,
+                    applied_at TEXT NOT NULL
+                );
                 CREATE TABLE IF NOT EXISTS sessions (
                     session_id TEXT PRIMARY KEY,
                     user_id TEXT NOT NULL DEFAULT 'local',
                     state_json TEXT NOT NULL,
+                    state_revision INTEGER NOT NULL DEFAULT 1,
+                    schema_version INTEGER NOT NULL DEFAULT 2,
                     updated_at TEXT NOT NULL
                 );
                 CREATE TABLE IF NOT EXISTS messages (
@@ -744,53 +984,99 @@ class SQLiteSessionStore:
                     ON section_drafts(session_id, section_id, version DESC);
                 """
             )
-            # Seamless migration for existing SQLite files created before multi-user scoping
+            # Idempotent column migrations for existing SQLite files
             cols = {r["name"] for r in conn.execute("PRAGMA table_info(sessions)").fetchall()}
             if "user_id" not in cols:
                 conn.execute("ALTER TABLE sessions ADD COLUMN user_id TEXT NOT NULL DEFAULT 'local'")
+            if "state_revision" not in cols:
+                conn.execute("ALTER TABLE sessions ADD COLUMN state_revision INTEGER NOT NULL DEFAULT 1")
+            if "schema_version" not in cols:
+                conn.execute("ALTER TABLE sessions ADD COLUMN schema_version INTEGER NOT NULL DEFAULT 2")
             conn.execute("CREATE INDEX IF NOT EXISTS idx_sessions_user ON sessions(user_id, updated_at)")
+            conn.execute(
+                "INSERT OR IGNORE INTO schema_version (version, applied_at) VALUES (?, ?)",
+                (CURRENT_SCHEMA_VERSION, datetime.now(timezone.utc).isoformat()),
+            )
 
-    def save_state(self, state: SessionState, *, user_id: str | None = None) -> None:
+    def save_state(
+        self,
+        state: SessionState,
+        *,
+        user_id: str | None = None,
+        expected_revision: int | None = None,
+    ) -> int:
+        """Persist SessionState with optional optimistic CAS concurrency control (fixes D3)."""
         now = datetime.now(timezone.utc).isoformat()
+        state.schema_version = CURRENT_SCHEMA_VERSION
         with self._connect() as conn:
-            if user_id is not None:
+            conn.execute("BEGIN IMMEDIATE")
+            row = conn.execute(
+                "SELECT state_revision, user_id FROM sessions WHERE session_id = ?",
+                (state.session_id,),
+            ).fetchone()
+            if row is None:
+                if expected_revision is not None and int(expected_revision) > 1:
+                    raise StateConflictError(
+                        "会话不存在或版本号冲突。",
+                        session_id=state.session_id,
+                        expected_revision=expected_revision,
+                        current_revision=0,
+                    )
+                state.state_revision = 1
                 conn.execute(
                     """
-                    INSERT INTO sessions (session_id, user_id, state_json, updated_at)
-                    VALUES (?, ?, ?, ?)
-                    ON CONFLICT(session_id) DO UPDATE SET
-                        state_json = excluded.state_json,
-                        updated_at = excluded.updated_at
+                    INSERT INTO sessions (session_id, user_id, state_json, state_revision, schema_version, updated_at)
+                    VALUES (?, ?, ?, 1, ?, ?)
                     """,
-                    (state.session_id, user_id, state.model_dump_json(), now),
+                    (state.session_id, user_id or "local", state.model_dump_json(), CURRENT_SCHEMA_VERSION, now),
                 )
-            else:
-                conn.execute(
-                    """
-                    INSERT INTO sessions (session_id, user_id, state_json, updated_at)
-                    VALUES (?, 'local', ?, ?)
-                    ON CONFLICT(session_id) DO UPDATE SET
-                        state_json = excluded.state_json,
-                        updated_at = excluded.updated_at
-                    """,
-                    (state.session_id, state.model_dump_json(), now),
+                return 1
+
+            current_rev = int(row["state_revision"] or 1)
+            if expected_revision is not None and int(expected_revision) != current_rev:
+                raise StateConflictError(
+                    f"会话状态版本冲突：期望版本 v{expected_revision}，当前最新版本为 v{current_rev}。",
+                    session_id=state.session_id,
+                    expected_revision=int(expected_revision),
+                    current_revision=current_rev,
                 )
+            next_rev = current_rev + 1
+            state.state_revision = next_rev
+            cur = conn.execute(
+                """
+                UPDATE sessions
+                SET state_json = ?, state_revision = ?, schema_version = ?, updated_at = ?
+                WHERE session_id = ? AND state_revision = ?
+                """,
+                (state.model_dump_json(), next_rev, CURRENT_SCHEMA_VERSION, now, state.session_id, current_rev),
+            )
+            if cur.rowcount == 0:
+                raise StateConflictError(
+                    "并发写入检测到会话状态变更，请重新加载后合并保存。",
+                    session_id=state.session_id,
+                    expected_revision=expected_revision or current_rev,
+                    current_revision=current_rev,
+                )
+            return next_rev
 
     def load_state(self, session_id: str, *, user_id: str | None = None) -> SessionState | None:
         with self._connect() as conn:
             if user_id is not None:
                 row = conn.execute(
-                    "SELECT state_json FROM sessions WHERE session_id = ? AND user_id = ?",
+                    "SELECT state_json, state_revision FROM sessions WHERE session_id = ? AND user_id = ?",
                     (session_id, user_id),
                 ).fetchone()
             else:
                 row = conn.execute(
-                    "SELECT state_json FROM sessions WHERE session_id = ?",
+                    "SELECT state_json, state_revision FROM sessions WHERE session_id = ?",
                     (session_id,),
                 ).fetchone()
         if row is None:
             return None
-        return SessionState.model_validate_json(row["state_json"])
+        raw_dict = json.loads(row["state_json"])
+        migrated = migrate_legacy_state_dict(raw_dict)
+        migrated["state_revision"] = int(row["state_revision"] or migrated.get("state_revision") or 1)
+        return SessionState.model_validate(migrated)
 
     def get_or_create_state(self, session_id: str | None = None, *, user_id: str | None = None) -> SessionState:
         if session_id:
@@ -850,6 +1136,9 @@ class SQLiteSessionStore:
         rubric_ids: list[str] | None = None,
         resolved_issue_ids: list[str] | None = None,
         user_id: str | None = None,
+        base_section_version: int | None = None,
+        expected_state_revision: int | None = None,
+        enforce_locked_blocks: bool = True,
     ) -> dict[str, Any]:
         clean_sid = str(section_id or "").strip()
         if not clean_sid:
@@ -861,15 +1150,62 @@ class SQLiteSessionStore:
             resolved_title = outline_by_id[clean_sid].title if clean_sid in outline_by_id else clean_sid
 
         body = str(content_md or "").strip()
+        if enforce_locked_blocks and state.locked_blocks:
+            for blk in state.locked_blocks:
+                if blk.section_id == clean_sid and blk.text.strip() and blk.text.strip() not in body:
+                    raise ValueError(
+                        f"章节 `{clean_sid}` 的锁定段落 `{blk.block_id}` 受到保护，保存内容必须保留该段落原文。"
+                    )
+
         wc = estimate_academic_word_count(body)
         now = datetime.now(timezone.utc).isoformat()
 
         with self._connect() as conn:
+            conn.execute("BEGIN IMMEDIATE")
+            sess_row = conn.execute(
+                "SELECT state_revision FROM sessions WHERE session_id = ?",
+                (session_id,),
+            ).fetchone()
+            current_rev = int(sess_row["state_revision"]) if sess_row else 1
+
             row = conn.execute(
                 "SELECT COALESCE(MAX(version), 0) AS max_ver FROM section_drafts WHERE session_id = ? AND section_id = ?",
                 (session_id, clean_sid),
             ).fetchone()
-            next_version = int(row["max_ver"] if row else 0) + 1
+            current_sec_ver = int(row["max_ver"] if row else 0)
+
+            conflict_detected = (
+                expected_state_revision is not None and int(expected_state_revision) != current_rev
+            ) or (
+                base_section_version is not None and int(base_section_version) != current_sec_ver
+            )
+            if conflict_detected:
+                base_row = (
+                    conn.execute(
+                        "SELECT content_md FROM section_drafts WHERE session_id = ? AND section_id = ? AND version = ?",
+                        (session_id, clean_sid, int(base_section_version)),
+                    ).fetchone()
+                    if base_section_version is not None
+                    else None
+                )
+                cur_row = conn.execute(
+                    "SELECT content_md FROM section_drafts WHERE session_id = ? AND section_id = ? AND version = ?",
+                    (session_id, clean_sid, current_sec_ver),
+                ).fetchone()
+                raise StateConflictError(
+                    f"章节 `{clean_sid}` 已被更新（当前版本 v{current_sec_ver}，会话版本 r{current_rev}），请先合并冲突。",
+                    session_id=session_id,
+                    expected_revision=expected_state_revision,
+                    current_revision=current_rev,
+                    section_id=clean_sid,
+                    base_section_version=base_section_version,
+                    current_section_version=current_sec_ver,
+                    base_content=str(base_row["content_md"]) if base_row else "",
+                    current_content=str(cur_row["content_md"]) if cur_row else "",
+                    incoming_content=body,
+                )
+
+            next_version = current_sec_ver + 1
             effective_status: DraftSectionStatus = (
                 "revised" if (next_version > 1 and status == "drafted") else status
             )
@@ -894,74 +1230,91 @@ class SQLiteSessionStore:
                 ),
             )
 
-        digest = str(summary or "").strip()[:80] or self._summarize_draft_content(body)
-        linked_rids: list[str] = list(rubric_ids or [])
-        if clean_sid in outline_by_id:
-            out_sec = outline_by_id[clean_sid]
-            for rid in out_sec.rubric_ids:
-                if rid not in linked_rids:
-                    linked_rids.append(rid)
-            for rid in linked_rids:
-                if rid not in out_sec.rubric_ids:
-                    out_sec.rubric_ids.append(rid)
-            if effective_status == "drafting":
-                out_sec.status = "in_progress"
-            elif effective_status == "revised" or next_version > 1:
-                out_sec.status = "revised"
+            digest = str(summary or "").strip()[:80] or self._summarize_draft_content(body)
+            linked_rids: list[str] = list(rubric_ids or [])
+            if clean_sid in outline_by_id:
+                out_sec = outline_by_id[clean_sid]
+                for rid in out_sec.rubric_ids:
+                    if rid not in linked_rids:
+                        linked_rids.append(rid)
+                for rid in linked_rids:
+                    if rid not in out_sec.rubric_ids:
+                        out_sec.rubric_ids.append(rid)
+                if effective_status == "drafting":
+                    out_sec.status = "in_progress"
+                elif effective_status == "revised" or next_version > 1:
+                    out_sec.status = "revised"
+                else:
+                    out_sec.status = "completed"
+                if digest and not out_sec.summary:
+                    out_sec.summary = digest
+
+            state.sync_rubric_outline_links()
+            for r_item in state.rubric_items:
+                if clean_sid in r_item.mapped_sections or r_item.rubric_id in linked_rids:
+                    if r_item.rubric_id and r_item.rubric_id not in linked_rids:
+                        linked_rids.append(r_item.rubric_id)
+                    if r_item.coverage_status in ("uncovered", "planned") and wc > 0:
+                        r_item.coverage_status = "partial"
+                        r_item.covered = False
+
+            meta_entry = DraftSectionMeta(
+                section_id=clean_sid,
+                title=resolved_title,
+                version=next_version,
+                word_count=wc,
+                status=effective_status,
+                rubric_ids=linked_rids,
+                summary=digest,
+                updated_at=now,
+            )
+            existing_idx = next(
+                (idx for idx, d in enumerate(state.draft_sections) if d.section_id == clean_sid),
+                None,
+            )
+            if existing_idx is not None:
+                state.draft_sections[existing_idx] = meta_entry
             else:
-                out_sec.status = "completed"
-            if digest and not out_sec.summary:
-                out_sec.summary = digest
+                state.draft_sections.append(meta_entry)
 
-        state.sync_rubric_outline_links()
-        for r_item in state.rubric_items:
-            if clean_sid in r_item.mapped_sections or r_item.rubric_id in linked_rids:
-                if r_item.rubric_id and r_item.rubric_id not in linked_rids:
-                    linked_rids.append(r_item.rubric_id)
-                if r_item.coverage_status in ("uncovered", "planned") and wc > 0:
-                    r_item.coverage_status = "partial"
-                    r_item.covered = False
+            order_index = {s.section_id: idx for idx, s in enumerate(state.outline_sections)}
+            state.draft_sections.sort(
+                key=lambda d: (0, order_index[d.section_id]) if d.section_id in order_index else (1, 0)
+            )
 
-        meta_entry = DraftSectionMeta(
-            section_id=clean_sid,
-            title=resolved_title,
-            version=next_version,
-            word_count=wc,
-            status=effective_status,
-            rubric_ids=linked_rids,
-            summary=digest,
-            updated_at=now,
-        )
-        existing_idx = next(
-            (idx for idx, d in enumerate(state.draft_sections) if d.section_id == clean_sid),
-            None,
-        )
-        if existing_idx is not None:
-            state.draft_sections[existing_idx] = meta_entry
-        else:
-            state.draft_sections.append(meta_entry)
+            # Non-self-attestation fix (D1): agent draft saves transition issues to pending_verification,
+            # NOT verified/accepted, until independent review re-verifies the new snapshot.
+            resolved_now: list[str] = []
+            if resolved_issue_ids:
+                for iid in resolved_issue_ids:
+                    updated_iss = state.resolve_review_issue(
+                        str(iid),
+                        status="pending_verification",
+                        decision_note=change_note or f"已在章节 {clean_sid} (v{next_version}) 提交修订，待独立复核验证",
+                    )
+                    if updated_iss is not None:
+                        resolved_now.append(updated_iss.issue_id)
 
-        # Keep draft_sections sorted in outline_sections order first
-        order_index = {s.section_id: idx for idx, s in enumerate(state.outline_sections)}
-        state.draft_sections.sort(key=lambda d: (0, order_index[d.section_id]) if d.section_id in order_index else (1, 0))
+            # Invalidate stale review snapshot pointer on draft edit
+            state.active_snapshot_id = ""
+            next_rev = current_rev + 1
+            state.state_revision = next_rev
+            state.schema_version = CURRENT_SCHEMA_VERSION
+            conn.execute(
+                """
+                UPDATE sessions
+                SET state_json = ?, state_revision = ?, schema_version = ?, updated_at = ?
+                WHERE session_id = ?
+                """,
+                (state.model_dump_json(), next_rev, CURRENT_SCHEMA_VERSION, now, session_id),
+            )
 
-        resolved_now: list[str] = []
-        if resolved_issue_ids:
-            for iid in resolved_issue_ids:
-                updated_iss = state.resolve_review_issue(
-                    str(iid),
-                    status="accepted",
-                    decision_note=change_note or f"已在章节 {clean_sid} (v{next_version}) 修改落实",
-                )
-                if updated_iss is not None:
-                    resolved_now.append(updated_iss.issue_id)
-
-        self.save_state(state, user_id=user_id)
         return {
             "session_id": session_id,
             "section_id": clean_sid,
             "title": resolved_title,
             "version": next_version,
+            "state_revision": state.state_revision,
             "word_count": wc,
             "status": effective_status,
             "change_note": str(change_note or "").strip(),
@@ -1051,6 +1404,7 @@ class SQLiteSessionStore:
         *,
         include_title: bool = True,
         append_verified_references: bool = True,
+        delivery_level: DeliveryLevel = "draft_preview",
     ) -> dict[str, Any]:
         state = self.load_state(session_id)
         drafts = self.list_latest_section_drafts(session_id)
@@ -1079,6 +1433,7 @@ class SQLiteSessionStore:
                 blocks.append(f"## {sec_title}\n\n{sec_body}")
 
         combined = "\n\n".join(blocks).strip()
+        blocked_references: list[dict[str, Any]] = []
         if (
             append_verified_references
             and combined
@@ -1086,11 +1441,28 @@ class SQLiteSessionStore:
             and state.verified_references
             and not re.search(r"(?:^|\n)#{1,3}\s*(?:\d+\s*[.、]?\s*)?(?:参考文献|References)\b", combined, re.IGNORECASE)
         ):
-            ref_lines = [
-                f"[{r.ref_index}] {r.formatted_citation}"
-                for r in sorted(state.verified_references, key=lambda x: x.ref_index)
-            ]
-            combined = combined + "\n\n## 参考文献\n\n" + "\n".join(ref_lines)
+            ref_lines: list[str] = []
+            for r in sorted(state.verified_references, key=lambda x: x.ref_index):
+                is_unverified = r.verification_status in (
+                    "unverified",
+                    "needs_fix",
+                    "unverifiable",
+                    "legacy_unverified_needs_check",
+                )
+                if is_unverified and delivery_level in ("for_review", "final_delivery"):
+                    blocked_references.append(
+                        {
+                            "ref_index": r.ref_index,
+                            "title": r.title,
+                            "verification_status": r.verification_status,
+                            "note": r.verification_note,
+                        }
+                    )
+                    continue
+                suffix = " [未核验]" if (is_unverified and delivery_level == "draft_preview") else ""
+                ref_lines.append(f"[{r.ref_index}] {r.formatted_citation}{suffix}")
+            if ref_lines:
+                combined = combined + "\n\n## 参考文献\n\n" + "\n".join(ref_lines)
 
         total_wc = estimate_academic_word_count(combined) if combined else 0
         return {
@@ -1110,24 +1482,26 @@ class SQLiteSessionStore:
                 for d in drafts
             ],
             "missing_outline_sections": missing_sections,
+            "blocked_references": blocked_references,
         }
 
-    def append_message(self, session_id: str, message: dict[str, Any]) -> None:
+    def append_message(self, session_id: str, message: dict[str, Any]) -> int:
         now = datetime.now(timezone.utc).isoformat()
         with self._connect() as conn:
-            conn.execute(
+            cur = conn.execute(
                 """
                 INSERT INTO messages (session_id, role, payload_json, created_at)
                 VALUES (?, ?, ?, ?)
                 """,
                 (session_id, str(message.get("role", "user")), json.dumps(message, ensure_ascii=False), now),
             )
+            return int(cur.lastrowid or 0)
 
-    def load_messages(self, session_id: str, limit: int = 80) -> list[dict[str, Any]]:
+    def load_messages_with_ids(self, session_id: str, limit: int = 200) -> tuple[list[dict[str, Any]], list[int]]:
         with self._connect() as conn:
             rows = conn.execute(
                 """
-                SELECT payload_json FROM (
+                SELECT id, payload_json FROM (
                     SELECT id, payload_json FROM messages
                     WHERE session_id = ?
                     ORDER BY id DESC
@@ -1136,7 +1510,11 @@ class SQLiteSessionStore:
                 """,
                 (session_id, limit),
             ).fetchall()
-        return [json.loads(r["payload_json"]) for r in rows]
+        return [json.loads(r["payload_json"]) for r in rows], [int(r["id"]) for r in rows]
+
+    def load_messages(self, session_id: str, limit: int = 80) -> list[dict[str, Any]]:
+        msgs, _ = self.load_messages_with_ids(session_id, limit=limit)
+        return msgs
 
     def list_sessions(self, limit: int = 20, *, user_id: str | None = None) -> list[dict[str, Any]]:
         with self._connect() as conn:

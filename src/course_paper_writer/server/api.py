@@ -241,6 +241,8 @@ class DraftSaveBody(BaseModel):
     status: Literal["drafting", "drafted", "revised", "approved"] = "revised"
     change_note: str = Field(default="手动编辑保存", max_length=300)
     restore_version: int | None = Field(default=None, ge=1)
+    base_section_version: int | None = Field(default=None, ge=0)
+    expected_state_revision: int | None = Field(default=None, ge=1)
 
 
 class ReviewRunBody(BaseModel):
@@ -250,8 +252,64 @@ class ReviewRunBody(BaseModel):
 
 
 class ReviewIssuePatchBody(BaseModel):
-    status: Literal["open", "accepted", "user_edited", "dismissed"]
+    status: Literal[
+        "open",
+        "proposed_fix",
+        "pending_verification",
+        "verified",
+        "reopened",
+        "accepted",
+        "user_edited",
+        "dismissed",
+        "user_dismissed",
+    ]
     decision_note: str = Field(default="", max_length=500)
+
+
+class GuardrailWaiveBody(BaseModel):
+    gate_id: str = Field(min_length=2, max_length=10)
+    reason: str = Field(min_length=2, max_length=500)
+    snapshot_id: str = Field(default="", max_length=64)
+
+
+class DeliverBody(BaseModel):
+    delivery_level: Literal["draft_preview", "for_review", "final_delivery"] = "final_delivery"
+    target_format: Literal["docx", "tex", "pdf"] = "docx"
+    output_path: str = Field(default="course_paper.docx", max_length=200)
+    require_visual: bool = False
+
+
+class CandidateCreateBody(BaseModel):
+    section_id: str = Field(min_length=1, max_length=120)
+    proposed_content_md: str = Field(min_length=1, max_length=150_000)
+    linked_issue_ids: list[str] = Field(default_factory=list)
+    change_note: str = Field(default="", max_length=300)
+
+
+class CandidatePartialBody(BaseModel):
+    accepted_block_indices: list[int] = Field(default_factory=list)
+
+
+class LockBlockBody(BaseModel):
+    section_id: str = Field(min_length=1, max_length=120)
+    text: str = Field(min_length=1, max_length=20_000)
+    reason: str = Field(default="", max_length=300)
+
+
+class RunResumeBody(BaseModel):
+    addendum: str = Field(default="", max_length=4000)
+
+
+class MCPServerBody(BaseModel):
+    server_id: str | None = Field(default=None, max_length=64)
+    name: str = Field(min_length=1, max_length=80)
+    transport: Literal["stdio", "http"] = "http"
+    command: str = Field(default="", max_length=300)
+    args: list[str] = Field(default_factory=list)
+    url: str = Field(default="", max_length=500)
+    headers: dict[str, str] = Field(default_factory=dict)
+    enabled: bool = True
+    read_only_hint: bool = True
 
 
 class AcademicProfileBody(BaseModel):
@@ -380,10 +438,50 @@ def create_app(
 
     auth_store = AuthStore(cfg.db_path)
     session_store = SQLiteSessionStore(cfg.db_path)
+    from course_paper_writer.candidate_revision import CandidateRevisionStore
+    from course_paper_writer.dependency_graph import DependencyGraphStore
+    from course_paper_writer.evidence_store import EvidenceStore
+    from course_paper_writer.guardrails import WaiverStore, evaluate_guardrails, run_four_step_delivery
+    from course_paper_writer.mcp_client import MCPClientManager, MCPServerConfig
+    from course_paper_writer.orchestrator import AgentOrchestrator
     from course_paper_writer.profile_store import ProfileStore
+    from course_paper_writer.session_runtime import SessionFileService, SessionRuntimeStore, StateConflictError
+    from course_paper_writer.telemetry import TelemetryStore
+    from course_paper_writer.tools.session_rag import SessionRAGIndex
 
     profile_store = ProfileStore(cfg.db_path)
-    approvals = ApprovalRegistry()
+    runtime_store = SessionRuntimeStore(cfg.db_path)
+    evidence_store = EvidenceStore(cfg.db_path)
+    waiver_store = WaiverStore(cfg.db_path)
+    telemetry_store = TelemetryStore(cfg.db_path)
+    rag_index = SessionRAGIndex(cfg.db_path)
+    dep_graph = DependencyGraphStore(cfg.db_path)
+    candidate_store = CandidateRevisionStore(cfg.db_path)
+    orchestrator = AgentOrchestrator(cfg.db_path)
+    mcp_manager = MCPClientManager(cfg)
+
+    def _on_api_file_registered(record: dict[str, Any]) -> None:
+        if record.get("changed"):
+            sid = str(record.get("session_id") or "")
+            fpath = Path(str(record.get("file_path") or ""))
+            if sid and fpath.is_file():
+                rag_index.index_file(sid, fpath, force=True)
+                evidence_store.mark_source_stale(sid, fpath.name)
+                dep_graph.propagate_change(
+                    session_id=sid,
+                    upstream_id=f"file:{fpath.name}",
+                    new_hash=str(record.get("sha256") or ""),
+                    reason=f"上传文件 `{fpath.name}` 已更新至 v{record.get('version', 1)}",
+                )
+
+    file_service = SessionFileService(
+        db_path=cfg.db_path,
+        uploads_dir=cfg.uploads_dir,
+        on_file_registered=_on_api_file_registered,
+    )
+    approvals = ApprovalRegistry(db_path=cfg.db_path)
+    # Recover any interrupted in-flight runs cleanly on startup
+    runtime_store.recover_crashed_runs()
     session_policies: dict[str, ApprovalPolicy] = {}
     api_models_cache: dict[str, tuple[float, list[dict[str, Any]], str, str]] = {}
     cli_models_cache: dict[str, tuple[float, list[dict[str, Any]], str]] = {}
@@ -445,7 +543,7 @@ def create_app(
             raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="账号不存在或已失效。")
         return user
 
-    app = FastAPI(title="Course Paper Writer API", version="0.4.10")
+    app = FastAPI(title="Course Paper Writer API", version="0.2.0")
     app.add_middleware(
         CORSMiddleware,
         allow_origins=list(cfg.cors_origins),
@@ -1022,7 +1120,10 @@ def create_app(
                 dirty = True
             if body.discipline:
                 state.project_meta.discipline = body.discipline
-                state.project_meta.discipline_confirmed = body.discipline_confirmed or True
+                # Fix D5(1): never force discipline_confirmed=True when caller sent False
+                state.project_meta.discipline_confirmed = bool(body.discipline_confirmed)
+                if state.project_meta.discipline_confirmed:
+                    state.project_meta.discipline_confirmed_by = "user"
                 dirty = True
             if body.scenario:
                 state.mark_skill_loaded(body.scenario)
@@ -1061,6 +1162,12 @@ def create_app(
         if not deleted:
             raise HTTPException(status_code=404, detail="会话不存在或无权删除。")
         approvals.cancel_session(session_id)
+        runtime_store.delete_session_runtime(session_id)
+        evidence_store.delete_session_evidence(session_id)
+        rag_index.delete_session_index(session_id)
+        dep_graph.delete_session_graph(session_id)
+        candidate_store.delete_session_candidates(session_id)
+        telemetry_store.delete_session_traces(session_id)
         session_policies.pop(session_id, None)
         for root in (cfg.uploads_dir, cfg.sandbox_dir, cfg.exports_dir):
             target = root / session_id
@@ -1092,6 +1199,7 @@ def create_app(
             raise HTTPException(status_code=404, detail="会话不存在或无权访问。")
         state.project_meta.discipline = body.discipline
         state.project_meta.discipline_confirmed = bool(body.discipline and body.confirmed)
+        state.project_meta.discipline_confirmed_by = "user" if state.project_meta.discipline_confirmed else ""
         if body.course_name is not None:
             state.project_meta.course_name = body.course_name.strip()
         session_store.save_state(state, user_id=user.user_id)
@@ -1329,15 +1437,24 @@ def create_app(
         if not content_md.strip():
             raise HTTPException(status_code=422, detail="草稿正文内容不能为空。")
 
-        saved = session_store.save_section_draft(
-            session_id,
-            section_id=section_id,
-            title=title,
-            content_md=content_md,
-            status=body.status,
-            change_note=note,
-            user_id=user.user_id,
-        )
+        try:
+            saved = session_store.save_section_draft(
+                session_id,
+                section_id=section_id,
+                title=title,
+                content_md=content_md,
+                status=body.status,
+                change_note=note,
+                user_id=user.user_id,
+                base_section_version=body.base_section_version,
+                expected_state_revision=body.expected_state_revision,
+            )
+        except StateConflictError as conflict_exc:
+            from fastapi.responses import JSONResponse
+
+            return JSONResponse(status_code=409, content=conflict_exc.to_payload())  # type: ignore[return-value]
+        except ValueError as ve:
+            raise HTTPException(status_code=409, detail=str(ve)) from ve
         fresh_state = session_store.load_state(session_id, user_id=user.user_id) or state
         versions = session_store.list_section_draft_versions(session_id, section_id)
         latest_draft = session_store.get_section_draft(session_id, section_id)
@@ -1425,11 +1542,22 @@ def create_app(
         if len(raw) > MAX_UPLOAD_BYTES:
             raise HTTPException(status_code=413, detail="单个文件大小不能超过 15 MB。")
         safe_name = _sanitize_filename(file.filename or "document.txt")
-        dest_dir = cfg.uploads_dir / session_id
-        dest_dir.mkdir(parents=True, exist_ok=True)
-        dest = dest_dir / safe_name
-        dest.write_bytes(raw)
-        return {"ok": True, "name": safe_name, "size": len(raw)}
+        # Fix D5(2): register through unified SessionFileService (SHA-256 + blob + RAG index + stale graph)
+        rec = file_service.register_bytes(
+            session_id=session_id,
+            filename=safe_name,
+            data=raw,
+            user_id=user.user_id,
+            source="web_upload",
+        )
+        return {
+            "ok": True,
+            "name": safe_name,
+            "size": len(raw),
+            "sha256": rec["sha256"],
+            "version": rec["version"],
+            "changed": rec["changed"],
+        }
 
     @app.post("/api/sessions/{session_id}/textbooks/search")
     async def search_session_textbooks(
@@ -1570,7 +1698,13 @@ def create_app(
             await queue.put(_sse_pack("token", {"text": piece}))
 
         async def on_tool_approve(name: str, args: dict[str, Any], export_exists: bool) -> ApprovalDecision:
-            req = approvals.create(user_id=user.user_id, session_id=session_id, kind="tool_approve")
+            req = approvals.create(
+                user_id=user.user_id,
+                session_id=session_id,
+                kind="tool_approve",
+                tool_name=name,
+                args=args,
+            )
             await queue.put(
                 _sse_pack(
                     "tool_approve_request",
@@ -1688,9 +1822,23 @@ def create_app(
                     if item is None:
                         break
                     yield item
+            except asyncio.CancelledError:
+                # Fix D5(3): on SSE disconnect/refresh, mark latest run paused gracefully instead of blind data loss
+                latest_run = runtime_store.get_latest_run(session_id, user_id=user.user_id)
+                if latest_run and latest_run.get("status") == "running":
+                    runtime_store.update_run(
+                        latest_run["run_id"],
+                        status="paused",
+                        pause_reason="前端连接中断或页面刷新，已完成进度已保留，可一键续跑。",
+                    )
+                raise
             finally:
                 if not task.done():
-                    task.cancel()
+                    # Give atomic step a brief grace window to flush state before cancelling
+                    try:
+                        await asyncio.wait_for(asyncio.shield(task), timeout=0.5)
+                    except Exception:
+                        task.cancel()
 
         return StreamingResponse(
             _event_generator(),
@@ -1701,6 +1849,329 @@ def create_app(
                 "X-Accel-Buffering": "no",
             },
         )
+
+    # === v2.2 Control, Evidence, Guardrails, Candidates, Plan, Traces & MCP Endpoints ===
+    @app.get("/api/sessions/{session_id}/traces")
+    async def get_session_traces(
+        session_id: str,
+        user: UserRecord = Depends(get_current_user),
+    ) -> dict[str, Any]:
+        state = session_store.load_state(session_id, user_id=user.user_id)
+        if state is None:
+            raise HTTPException(status_code=404, detail="会话不存在或无权访问。")
+        return telemetry_store.list_session_traces(session_id, user_id=user.user_id)
+
+    @app.get("/api/sessions/{session_id}/evidences")
+    async def get_session_evidences(
+        session_id: str,
+        user: UserRecord = Depends(get_current_user),
+    ) -> dict[str, Any]:
+        state = session_store.load_state(session_id, user_id=user.user_id)
+        if state is None:
+            raise HTTPException(status_code=404, detail="会话不存在或无权访问。")
+        return {
+            "ok": True,
+            "evidences": evidence_store.list_evidences(session_id),
+            "claims": evidence_store.list_claims_with_links(session_id),
+            "review_runs": evidence_store.list_review_runs(session_id),
+            "delivery_runs": evidence_store.list_delivery_runs(session_id),
+            "profiled_dataset_records": [r.model_dump() for r in state.profiled_dataset_records],
+            "verified_references": [r.model_dump() for r in state.verified_references],
+        }
+
+    @app.get("/api/sessions/{session_id}/guardrails")
+    async def get_session_guardrails(
+        session_id: str,
+        delivery_level: Literal["draft_preview", "for_review", "final_delivery"] = Query(default="final_delivery"),
+        user: UserRecord = Depends(get_current_user),
+    ) -> dict[str, Any]:
+        state = session_store.load_state(session_id, user_id=user.user_id)
+        if state is None:
+            raise HTTPException(status_code=404, detail="会话不存在或无权访问。")
+        snap = evidence_store.get_snapshot(state.active_snapshot_id) if state.active_snapshot_id else None
+        res = evaluate_guardrails(
+            state=state,
+            evidence_store=evidence_store,
+            waiver_store=waiver_store,
+            uploads_dir=cfg.uploads_dir,
+            exports_dir=cfg.exports_dir,
+            delivery_level=delivery_level,
+            snapshot=snap,
+        )
+        return {"ok": True, **res}
+
+    @app.post("/api/sessions/{session_id}/guardrails/waive")
+    async def waive_session_guardrail(
+        session_id: str,
+        body: GuardrailWaiveBody,
+        user: UserRecord = Depends(get_current_user),
+    ) -> dict[str, Any]:
+        state = session_store.load_state(session_id, user_id=user.user_id)
+        if state is None:
+            raise HTTPException(status_code=404, detail="会话不存在或无权访问。")
+        if body.gate_id.upper() in ("G2", "G5", "G6"):
+            raise HTTPException(
+                status_code=400,
+                detail=f"门禁 {body.gate_id.upper()} 涉及数据真实性、矛盾论断或实际交付文件完整性，不可通过豁免令牌伪标通过。",
+            )
+        waiver = waiver_store.issue_waiver(
+            session_id=session_id,
+            user_id=user.user_id,
+            gate_id=body.gate_id,
+            reason=body.reason,
+            snapshot_id=body.snapshot_id or state.active_snapshot_id,
+        )
+        return {"ok": True, "waiver": waiver}
+
+    @app.post("/api/sessions/{session_id}/deliver")
+    async def deliver_session_manuscript(
+        session_id: str,
+        body: DeliverBody,
+        user: UserRecord = Depends(get_current_user),
+    ) -> dict[str, Any]:
+        from course_paper_writer.tools.exporter import export_document
+
+        state = session_store.load_state(session_id, user_id=user.user_id)
+        if state is None:
+            raise HTTPException(status_code=404, detail="会话不存在或无权访问。")
+        search_roots = [cfg.uploads_dir / session_id, cfg.sandbox_dir / session_id, cfg.exports_dir / session_id]
+
+        def _staged_call(*, frozen_markdown: str, target_format: str, output_path: str, staging_dir: Path) -> dict[str, Any]:
+            return export_document(
+                frozen_snapshot_markdown=frozen_markdown,
+                target_format=target_format,
+                output_path=output_path,
+                exports_dir=staging_dir,
+                allowed_roots=[staging_dir, *search_roots],
+                citation_style=state.project_meta.citation_style,
+                overwrite_confirmed=True,
+                state=state,
+                use_saved_drafts=True,
+                store=session_store,
+                delivery_level=body.delivery_level,
+            )
+
+        res = await asyncio.to_thread(
+            run_four_step_delivery,
+            state=state,
+            store=session_store,
+            evidence_store=evidence_store,
+            waiver_store=waiver_store,
+            uploads_dir=cfg.uploads_dir,
+            exports_dir=cfg.exports_dir,
+            search_roots=search_roots,
+            export_callable=_staged_call,
+            delivery_level=body.delivery_level,
+            target_format=body.target_format,
+            output_path=body.output_path,
+            require_visual=body.require_visual,
+        )
+        fresh = session_store.load_state(session_id, user_id=user.user_id) or state
+        return {
+            **res,
+            "state": fresh.model_dump(),
+            "artifacts": _list_session_artifacts(cfg, session_id),
+        }
+
+    @app.get("/api/sessions/{session_id}/candidates")
+    async def list_session_candidates(
+        session_id: str,
+        section_id: str | None = Query(default=None),
+        user: UserRecord = Depends(get_current_user),
+    ) -> dict[str, Any]:
+        state = session_store.load_state(session_id, user_id=user.user_id)
+        if state is None:
+            raise HTTPException(status_code=404, detail="会话不存在或无权访问。")
+        return {
+            "ok": True,
+            "candidates": candidate_store.list_candidates(session_id, section_id=section_id),
+            "locked_blocks": [b.model_dump() for b in state.locked_blocks],
+        }
+
+    @app.post("/api/sessions/{session_id}/candidates")
+    async def create_session_candidate(
+        session_id: str,
+        body: CandidateCreateBody,
+        user: UserRecord = Depends(get_current_user),
+    ) -> dict[str, Any]:
+        state = session_store.load_state(session_id, user_id=user.user_id)
+        if state is None:
+            raise HTTPException(status_code=404, detail="会话不存在或无权访问。")
+        try:
+            cand = candidate_store.create_candidate(
+                session_id=session_id,
+                section_id=body.section_id,
+                proposed_content_md=body.proposed_content_md,
+                linked_issue_ids=body.linked_issue_ids,
+                change_note=body.change_note,
+                user_id=user.user_id,
+            )
+        except ValueError as ve:
+            raise HTTPException(status_code=409, detail=str(ve)) from ve
+        return {"ok": True, "candidate": cand}
+
+    @app.post("/api/sessions/{session_id}/candidates/{revision_id}/accept")
+    async def accept_session_candidate(
+        session_id: str,
+        revision_id: str,
+        user: UserRecord = Depends(get_current_user),
+    ) -> dict[str, Any]:
+        state = session_store.load_state(session_id, user_id=user.user_id)
+        if state is None:
+            raise HTTPException(status_code=404, detail="会话不存在或无权访问。")
+        try:
+            res = candidate_store.accept_candidate(revision_id, user_id=user.user_id)
+        except KeyError as exc:
+            raise HTTPException(status_code=404, detail=str(exc)) from exc
+        fresh = session_store.load_state(session_id, user_id=user.user_id) or state
+        return {**res, "state": fresh.model_dump()}
+
+    @app.post("/api/sessions/{session_id}/candidates/{revision_id}/partial")
+    async def partial_accept_session_candidate(
+        session_id: str,
+        revision_id: str,
+        body: CandidatePartialBody,
+        user: UserRecord = Depends(get_current_user),
+    ) -> dict[str, Any]:
+        state = session_store.load_state(session_id, user_id=user.user_id)
+        if state is None:
+            raise HTTPException(status_code=404, detail="会话不存在或无权访问。")
+        try:
+            return candidate_store.accept_partial(
+                revision_id,
+                accepted_block_indices=body.accepted_block_indices,
+                user_id=user.user_id,
+            )
+        except KeyError as exc:
+            raise HTTPException(status_code=404, detail=str(exc)) from exc
+
+    @app.post("/api/sessions/{session_id}/candidates/{revision_id}/reject")
+    async def reject_session_candidate(
+        session_id: str,
+        revision_id: str,
+        user: UserRecord = Depends(get_current_user),
+    ) -> dict[str, Any]:
+        state = session_store.load_state(session_id, user_id=user.user_id)
+        if state is None:
+            raise HTTPException(status_code=404, detail="会话不存在或无权访问。")
+        try:
+            return candidate_store.reject_candidate(revision_id)
+        except KeyError as exc:
+            raise HTTPException(status_code=404, detail=str(exc)) from exc
+
+    @app.post("/api/sessions/{session_id}/locked-blocks")
+    async def lock_session_block(
+        session_id: str,
+        body: LockBlockBody,
+        user: UserRecord = Depends(get_current_user),
+    ) -> dict[str, Any]:
+        state = session_store.load_state(session_id, user_id=user.user_id)
+        if state is None:
+            raise HTTPException(status_code=404, detail="会话不存在或无权访问。")
+        return candidate_store.lock_paragraph(
+            session_id=session_id,
+            section_id=body.section_id,
+            text=body.text,
+            reason=body.reason,
+            user_id=user.user_id,
+        )
+
+    @app.delete("/api/sessions/{session_id}/locked-blocks/{block_id}")
+    async def unlock_session_block(
+        session_id: str,
+        block_id: str,
+        user: UserRecord = Depends(get_current_user),
+    ) -> dict[str, Any]:
+        state = session_store.load_state(session_id, user_id=user.user_id)
+        if state is None:
+            raise HTTPException(status_code=404, detail="会话不存在或无权访问。")
+        return candidate_store.unlock_paragraph(
+            session_id=session_id,
+            block_id=block_id,
+            user_id=user.user_id,
+        )
+
+    @app.get("/api/sessions/{session_id}/plan")
+    async def get_session_plan_and_runtime(
+        session_id: str,
+        user: UserRecord = Depends(get_current_user),
+    ) -> dict[str, Any]:
+        state = session_store.load_state(session_id, user_id=user.user_id)
+        if state is None:
+            raise HTTPException(status_code=404, detail="会话不存在或无权访问。")
+        latest_run = runtime_store.get_latest_run(session_id, user_id=user.user_id)
+        tasks = runtime_store.list_run_tasks(latest_run["run_id"]) if latest_run else []
+        return {
+            "ok": True,
+            "latest_run": latest_run,
+            "tasks": tasks,
+            "plan_revisions": runtime_store.list_plan_revisions(session_id),
+            "stale_nodes": dep_graph.list_stale_nodes(session_id),
+            "pending_approvals": approvals.list_pending(session_id, user_id=user.user_id),
+        }
+
+    @app.post("/api/sessions/{session_id}/runs/{run_id}/resume")
+    async def resume_session_run(
+        session_id: str,
+        run_id: str,
+        body: RunResumeBody | None = None,
+        user: UserRecord = Depends(get_current_user),
+    ) -> dict[str, Any]:
+        state = session_store.load_state(session_id, user_id=user.user_id)
+        if state is None:
+            raise HTTPException(status_code=404, detail="会话不存在或无权访问。")
+        try:
+            resumed = orchestrator.resume_run(run_id, addendum=(body.addendum if body else ""))
+        except KeyError as exc:
+            raise HTTPException(status_code=404, detail=str(exc)) from exc
+        return {
+            "ok": True,
+            "run": resumed["run"],
+            "ready_tasks": resumed["ready_tasks"],
+            "budget": resumed["budget"].to_dict(),
+        }
+
+    @app.get("/api/mcp/servers")
+    async def list_mcp_servers(user: UserRecord = Depends(get_current_user)) -> dict[str, Any]:
+        return {
+            "ok": True,
+            "desktop_mode": cfg.desktop_mode,
+            "servers": mcp_manager.list_servers(user_id=user.user_id),
+        }
+
+    @app.post("/api/mcp/servers")
+    async def save_mcp_server(
+        body: MCPServerBody,
+        user: UserRecord = Depends(get_current_user),
+    ) -> dict[str, Any]:
+        payload = body.model_dump(exclude_none=True)
+        srv = MCPServerConfig.model_validate(payload)
+        try:
+            saved = mcp_manager.save_server(srv, user_id=user.user_id)
+        except PermissionError as pe:
+            raise HTTPException(status_code=403, detail=str(pe)) from pe
+        return {"ok": True, "server": saved, "servers": mcp_manager.list_servers(user_id=user.user_id)}
+
+    @app.delete("/api/mcp/servers/{server_id}")
+    async def delete_mcp_server(
+        server_id: str,
+        user: UserRecord = Depends(get_current_user),
+    ) -> dict[str, Any]:
+        ok = mcp_manager.delete_server(server_id, user_id=user.user_id)
+        if not ok:
+            raise HTTPException(status_code=404, detail="未找到该 MCP 服务配置。")
+        return {"ok": True, "servers": mcp_manager.list_servers(user_id=user.user_id)}
+
+    @app.post("/api/mcp/servers/{server_id}/discover")
+    async def discover_mcp_server_tools(
+        server_id: str,
+        user: UserRecord = Depends(get_current_user),
+    ) -> dict[str, Any]:
+        servers = mcp_manager.list_servers(user_id=user.user_id)
+        target = next((s for s in servers if s.get("server_id") == server_id), None)
+        if target is None:
+            raise HTTPException(status_code=404, detail="未找到该 MCP 服务配置。")
+        return await mcp_manager.discover_tools(MCPServerConfig.model_validate(target))
 
     # Serve production-built React frontend if present
     dist_dir = cfg.frontend_dist_dir

@@ -14,9 +14,10 @@ from datetime import datetime, timezone
 from typing import Any
 
 from course_paper_writer.config import Settings
+from course_paper_writer.evidence_store import EvidenceStore, ReviewerBackendKind, ReviewExecStatus
 from course_paper_writer.prompts import PromptManager
 from course_paper_writer.state import (
-     DEFAULT_AUDIT_GATE_LABELS,
+    DEFAULT_AUDIT_GATE_LABELS,
     AuditGate,
     AuditGateId,
     ReviewDimension,
@@ -27,6 +28,8 @@ from course_paper_writer.state import (
     estimate_academic_word_count,
 )
 from course_paper_writer.tools.exporter import _count_markdown_references
+
+LONG_MANUSCRIPT_CHUNK_THRESHOLD = 20_000
 
 _VALID_DIMENSIONS: frozenset[str] = frozenset(
     {"logic", "evidence_refs", "narrative_deai", "format_consistency", "rubric_gap"}
@@ -377,111 +380,332 @@ def _build_isolated_user_payload(
         blocks.append("【已核验参考文献清单】\n" + "\n".join(ref_lines))
 
     scope_note = f"（仅审校章节 `{only_section_id}`）" if only_section_id else "（全文草稿）"
-    blocks.append(f"【待审校正文草稿{scope_note}】\n\n{markdown_text[:28000]}")
+    blocks.append(f"【待审校正文草稿{scope_note}】\n\n{markdown_text}")
     return "\n\n".join(blocks)
 
 
-async def _call_isolated_reviewer_llm(
-    *,
-    state: SessionState,
+def _split_long_manuscript_chunks(
     markdown_text: str,
-    prompts: PromptManager,
-    settings: Settings | None,
-    llm_client: Any | None = None,
-    only_section_id: str = "",
-) -> tuple[list[dict[str, Any]], str, str]:
-    """Execute a clean single-turn LLM audit without drafting conversation history."""
-    client = llm_client
-    http_client = None
-    model = (settings.llm_model if settings else "deepseek-chat") or "deepseek-chat"
+    drafts: list[dict[str, Any]],
+    *,
+    max_chunk_chars: int = LONG_MANUSCRIPT_CHUNK_THRESHOLD,
+) -> list[tuple[str, str]]:
+    """Split >20,000-char manuscripts by section + cross-section digest so tail chapters NEVER get truncated (fixes D1)."""
+    if len(markdown_text) <= max_chunk_chars:
+        return [("full", markdown_text)]
 
-    if client is None:
-        if settings is None or settings.llm_provider != "api" or not settings.llm_api_key.strip():
-            return [], "", ""
-        try:
-            import httpx
-            from openai import AsyncOpenAI
+    chunks: list[tuple[str, str]] = []
+    if drafts:
+        cur_labels: list[str] = []
+        cur_parts: list[str] = []
+        cur_len = 0
+        for d in drafts:
+            sid = str(d.get("section_id") or "")
+            title = str(d.get("title") or sid)
+            body = str(d.get("content_md") or "").strip()
+            block = body if body.lstrip().startswith("#") else f"## {title}\n\n{body}"
+            # If a single section exceeds max_chunk_chars, slice it cleanly into overlapping windows
+            if len(block) > max_chunk_chars:
+                if cur_parts:
+                    chunks.append((",".join(cur_labels), "\n\n".join(cur_parts)))
+                    cur_labels, cur_parts, cur_len = [], [], 0
+                step = max_chunk_chars - 500
+                for start in range(0, len(block), step):
+                    part = block[start : start + max_chunk_chars]
+                    chunks.append((f"{sid}#part{start // step + 1}", part))
+                continue
+            if cur_len + len(block) > max_chunk_chars and cur_parts:
+                chunks.append((",".join(cur_labels), "\n\n".join(cur_parts)))
+                cur_labels, cur_parts, cur_len = [], [], 0
+            cur_labels.append(sid)
+            cur_parts.append(block)
+            cur_len += len(block)
+        if cur_parts:
+            chunks.append((",".join(cur_labels), "\n\n".join(cur_parts)))
 
-            url_lower = settings.llm_base_url.lower()
-            is_local = "://127.0.0.1" in url_lower or "://localhost" in url_lower
-            http_client = (
-                httpx.AsyncClient(trust_env=False, timeout=45.0)
-                if is_local
-                else httpx.AsyncClient(timeout=45.0)
+        # Add compact cross-section consistency check payload covering numbers/sample-sizes across ALL chapters
+        digest_lines: list[str] = ["【跨章节数据、符号与结论一致性比对摘录】"]
+        for d in drafts:
+            sid = str(d.get("section_id") or "")
+            title = str(d.get("title") or sid)
+            body = str(d.get("content_md") or "")
+            nums = re.findall(r"(?:[Nn]\s*=\s*\d+|p\s*[<=>]\s*0?\.\d+|\d+(?:\.\d+)?%)", body)[:12]
+            head = re.sub(r"\s+", " ", body[:400]).strip()
+            tail = re.sub(r"\s+", " ", body[-400:]).strip() if len(body) > 400 else ""
+            digest_lines.append(
+                f"- 章节 {sid} ({title}): 关键数值={', '.join(nums) or '无'} | 开头={head} | 结尾={tail}"
             )
-            client = AsyncOpenAI(
-                api_key=settings.llm_api_key,
-                base_url=settings.llm_base_url,
-                http_client=http_client,
-            )
-        except Exception as exc:
-            return [], "", f"独立审校模型连接初始化失败，已使用本地规则审校结果：{exc}"
+        chunks.append(("cross_section", "\n".join(digest_lines)))
+        return chunks
 
-    try:
-        peer_review_spec = ""
+    # Fallback: raw markdown without section drafts
+    step = max_chunk_chars - 500
+    for idx, start in enumerate(range(0, len(markdown_text), step), start=1):
+        chunks.append((f"chunk_{idx}", markdown_text[start : start + max_chunk_chars]))
+    return chunks
+
+
+class ReviewerBackend:
+    """Unified independent reviewer backend interface (API / LocalCLI / RuleOnly)."""
+
+    backend_kind: ReviewerBackendKind = "rule_only"
+
+    async def review(
+        self,
+        *,
+        state: SessionState,
+        markdown_text: str,
+        drafts: list[dict[str, Any]],
+        prompts: PromptManager,
+        only_section_id: str = "",
+    ) -> tuple[list[dict[str, Any]], str, ReviewExecStatus, str]:
+        raise NotImplementedError
+
+
+class RuleOnlyReviewer(ReviewerBackend):
+    backend_kind: ReviewerBackendKind = "rule_only"
+
+    async def review(
+        self,
+        *,
+        state: SessionState,
+        markdown_text: str,
+        drafts: list[dict[str, Any]],
+        prompts: PromptManager,
+        only_section_id: str = "",
+    ) -> tuple[list[dict[str, Any]], str, ReviewExecStatus, str]:
+        return [], "", "degraded", "未配置独立审校模型，仅执行确定性规则审校。"
+
+
+class APIReviewer(ReviewerBackend):
+    """Context-isolated single-turn API reviewer with automatic >20,000-char chunking (fixes D1)."""
+
+    backend_kind: ReviewerBackendKind = "api"
+
+    def __init__(self, settings: Settings | None, llm_client: Any | None = None) -> None:
+        self.settings = settings
+        self.llm_client = llm_client
+
+    async def review(
+        self,
+        *,
+        state: SessionState,
+        markdown_text: str,
+        drafts: list[dict[str, Any]],
+        prompts: PromptManager,
+        only_section_id: str = "",
+    ) -> tuple[list[dict[str, Any]], str, ReviewExecStatus, str]:
+        client = self.llm_client
+        http_client = None
+        model = (self.settings.llm_model if self.settings else "deepseek-chat") or "deepseek-chat"
+
+        if client is None:
+            if self.settings is None or not self.settings.llm_api_key.strip():
+                return [], "", "degraded", "缺少 API Key，已降级为规则审校。"
+            try:
+                import httpx
+                from openai import AsyncOpenAI
+
+                url_lower = self.settings.llm_base_url.lower()
+                is_local = "://127.0.0.1" in url_lower or "://localhost" in url_lower
+                http_client = (
+                    httpx.AsyncClient(trust_env=False, timeout=45.0)
+                    if is_local
+                    else httpx.AsyncClient(timeout=45.0)
+                )
+                client = AsyncOpenAI(
+                    api_key=self.settings.llm_api_key,
+                    base_url=self.settings.llm_base_url,
+                    http_client=http_client,
+                    max_retries=0,
+                )
+            except Exception as exc:
+                return [], "", "failed", f"独立审校模型连接初始化失败：{exc}"
+
         try:
-            peer_review_spec = prompts.load_skill_prompt("rubric_peer_review")[:6000]
-        except Exception:
             peer_review_spec = ""
+            try:
+                peer_review_spec = prompts.load_skill_prompt("rubric_peer_review")[:6000]
+            except Exception:
+                peer_review_spec = ""
 
-        sys_prompt = _ISOLATED_REVIEW_SYSTEM_PROMPT
-        if peer_review_spec:
-            sys_prompt += "\n\n【附加审校准则摘录】\n" + peer_review_spec
+            sys_prompt = _ISOLATED_REVIEW_SYSTEM_PROMPT
+            if peer_review_spec:
+                sys_prompt += "\n\n【附加审校准则摘录】\n" + peer_review_spec
 
-        user_payload = _build_isolated_user_payload(state, markdown_text, only_section_id=only_section_id)
-        resp = await client.chat.completions.create(
-            model=model,
-            messages=[
-                {"role": "system", "content": sys_prompt},
-                {"role": "user", "content": user_payload},
-            ],
-            temperature=0.2,
+            chunks = _split_long_manuscript_chunks(markdown_text, drafts)
+            all_issues: list[dict[str, Any]] = []
+            summaries: list[str] = []
+
+            for label, chunk_md in chunks:
+                sec_hint = only_section_id or ("" if label in ("full", "cross_section") else label.split(",")[0].split("#")[0])
+                user_payload = _build_isolated_user_payload(state, chunk_md, only_section_id=sec_hint)
+                resp = await client.chat.completions.create(
+                    model=model,
+                    messages=[
+                        {"role": "system", "content": sys_prompt},
+                        {"role": "user", "content": user_payload},
+                    ],
+                    temperature=0.2,
+                )
+                raw_out = (resp.choices[0].message.content or "") if resp.choices else ""
+                parsed = _extract_json_payload(raw_out)
+                if parsed is None:
+                    return all_issues, "；".join(summaries), "degraded", "独立审校模型返回非标准 JSON，已采用规则审校兜底。"
+
+                s_txt = str(parsed.get("summary") or "").strip()
+                if s_txt:
+                    summaries.append(s_txt)
+                raw_issues = parsed.get("issues")
+                if isinstance(raw_issues, list):
+                    for item in raw_issues[:12]:
+                        if not isinstance(item, dict):
+                            continue
+                        problem = str(item.get("problem") or "").strip()
+                        if not problem:
+                            continue
+                        dim = str(item.get("dimension") or "logic").strip()
+                        if dim not in _VALID_DIMENSIONS:
+                            dim = "logic"
+                        sev = str(item.get("severity") or "major").strip()
+                        if sev not in _VALID_SEVERITIES:
+                            sev = "major"
+                        all_issues.append(
+                            {
+                                "dimension": dim,
+                                "severity": sev,
+                                "section_id": str(item.get("section_id") or sec_hint or "").strip(),
+                                "quote": str(item.get("quote") or "").strip()[:120],
+                                "problem": problem,
+                                "suggestion": str(item.get("suggestion") or "").strip(),
+                                "source": "isolated_reviewer",
+                            }
+                        )
+            return all_issues, "；".join(summaries[:2]), "succeeded", ""
+        except Exception as exc:
+            return [], "", "failed", f"独立审校模型请求异常（{str(exc)[:90]}），已回退规则审校。"
+        finally:
+            if http_client is not None:
+                await http_client.aclose()
+
+
+class LocalCLIReviewer(ReviewerBackend):
+    """Context-isolated single-turn local CLI reviewer (Codex / Antigravity / Doubao) with zero drafting history (fixes D1)."""
+
+    backend_kind: ReviewerBackendKind = "local_cli"
+
+    def __init__(self, settings: Settings, cli_invoke: Any | None = None) -> None:
+        self.settings = settings
+        self._cli_invoke = cli_invoke
+
+    async def _default_cli_invoke(self, prompt_text: str) -> str:
+        from course_paper_writer.cli_backend import (
+            resolve_antigravity_command,
+            resolve_codex_command,
+            resolve_doubao_command,
         )
-        raw_out = (resp.choices[0].message.content or "") if resp.choices else ""
-        parsed = _extract_json_payload(raw_out)
-        if parsed is None:
-            return [], "", "独立审校模型返回格式非标准 JSON，已自动采用规则审校结果。"
+        import asyncio
 
-        raw_issues = parsed.get("issues")
-        summary = str(parsed.get("summary") or "").strip()
-        if not isinstance(raw_issues, list):
-            return [], summary, ""
+        provider = self.settings.llm_provider
+        cmd: list[str] | None = None
+        if provider == "codex_cli":
+            base = resolve_codex_command()
+            if base:
+                cmd = [*base, "exec", "--sandbox", "read-only", prompt_text]
+        elif provider == "antigravity_cli":
+            base = resolve_antigravity_command()
+            if base:
+                cmd = [*base, "agent", "--no-workspace", "--prompt", prompt_text]
+        elif provider == "doubao_cli":
+            base = resolve_doubao_command()
+            if base:
+                cmd = [*base, "--print", prompt_text]
+        if not cmd:
+            raise RuntimeError(f"未检测到可用的本地 CLI ({provider})。")
+        proc = await asyncio.create_subprocess_exec(
+            *cmd,
+            stdout=asyncio.subprocess.PIPE,
+            stderr=asyncio.subprocess.PIPE,
+        )
+        stdout_b, stderr_b = await asyncio.wait_for(proc.communicate(), timeout=90)
+        if proc.returncode != 0:
+            raise RuntimeError((stderr_b or b"").decode("utf-8", errors="replace")[:200] or f"exit={proc.returncode}")
+        return (stdout_b or b"").decode("utf-8", errors="replace")
 
-        cleaned_issues: list[dict[str, Any]] = []
-        for item in raw_issues[:12]:
-            if not isinstance(item, dict):
-                continue
-            problem = str(item.get("problem") or "").strip()
-            if not problem:
-                continue
-            dim = str(item.get("dimension") or "logic").strip()
-            if dim not in _VALID_DIMENSIONS:
-                dim = "logic"
-            sev = str(item.get("severity") or "major").strip()
-            if sev not in _VALID_SEVERITIES:
-                sev = "major"
-            cleaned_issues.append(
-                {
-                    "dimension": dim,
-                    "severity": sev,
-                    "section_id": str(item.get("section_id") or only_section_id or "").strip(),
-                    "quote": str(item.get("quote") or "").strip()[:120],
-                    "problem": problem,
-                    "suggestion": str(item.get("suggestion") or "").strip(),
-                    "source": "isolated_reviewer",
-                }
-            )
-        return cleaned_issues, summary, ""
-    except Exception as exc:
-        return [], "", f"独立审校模型请求异常，已自动回退至规则审校（{str(exc)[:90]}）。"
-    finally:
-        if http_client is not None:
-            await http_client.aclose()
+    async def review(
+        self,
+        *,
+        state: SessionState,
+        markdown_text: str,
+        drafts: list[dict[str, Any]],
+        prompts: PromptManager,
+        only_section_id: str = "",
+    ) -> tuple[list[dict[str, Any]], str, ReviewExecStatus, str]:
+        invoker = self._cli_invoke or self._default_cli_invoke
+        chunks = _split_long_manuscript_chunks(markdown_text, drafts)
+        all_issues: list[dict[str, Any]] = []
+        summaries: list[str] = []
+        try:
+            for label, chunk_md in chunks:
+                sec_hint = only_section_id or ("" if label in ("full", "cross_section") else label.split(",")[0].split("#")[0])
+                payload = (
+                    _ISOLATED_REVIEW_SYSTEM_PROMPT
+                    + "\n\n"
+                    + _build_isolated_user_payload(state, chunk_md, only_section_id=sec_hint)
+                )
+                raw_out = await invoker(payload)
+                parsed = _extract_json_payload(str(raw_out or ""))
+                if parsed is None:
+                    return all_issues, "；".join(summaries), "degraded", "本地 CLI 独立审校返回非标准 JSON，已采用规则审校兜底。"
+                s_txt = str(parsed.get("summary") or "").strip()
+                if s_txt:
+                    summaries.append(s_txt)
+                for item in (parsed.get("issues") or [])[:12]:
+                    if not isinstance(item, dict):
+                        continue
+                    prob = str(item.get("problem") or "").strip()
+                    if not prob:
+                        continue
+                    dim = str(item.get("dimension") or "logic").strip()
+                    sev = str(item.get("severity") or "major").strip()
+                    all_issues.append(
+                        {
+                            "dimension": dim if dim in _VALID_DIMENSIONS else "logic",
+                            "severity": sev if sev in _VALID_SEVERITIES else "major",
+                            "section_id": str(item.get("section_id") or sec_hint or "").strip(),
+                            "quote": str(item.get("quote") or "").strip()[:120],
+                            "problem": prob,
+                            "suggestion": str(item.get("suggestion") or "").strip(),
+                            "source": "isolated_reviewer",
+                        }
+                    )
+            return all_issues, "；".join(summaries[:2]), "succeeded", ""
+        except Exception as exc:
+            return [], "", "failed", f"本地 CLI 独立审校异常（{str(exc)[:90]}），已回退规则审校。"
+
+
+def select_reviewer_backend(
+    settings: Settings | None,
+    *,
+    llm_client: Any | None = None,
+    cli_reviewer_invoke: Any | None = None,
+) -> ReviewerBackend:
+    if llm_client is not None:
+        return APIReviewer(settings, llm_client=llm_client)
+    if cli_reviewer_invoke is not None and settings is not None:
+        return LocalCLIReviewer(settings, cli_invoke=cli_reviewer_invoke)
+    if settings is not None:
+        if settings.llm_provider in {"codex_cli", "antigravity_cli", "doubao_cli"} and settings.desktop_mode:
+            return LocalCLIReviewer(settings)
+        if settings.llm_provider == "api" and settings.llm_api_key.strip():
+            return APIReviewer(settings)
+    return RuleOnlyReviewer()
 
 
 def sync_audit_gates_from_issues(state: SessionState) -> None:
-    """Refresh the 4 quality gates based on currently open review issues."""
-    open_issues = [i for i in state.review_issues if i.status == "open"]
+    """Refresh the 4 quality gates: open, reopened, proposed_fix, and pending_verification ALL block passing (fixes D1)."""
+    unresolved_statuses = {"open", "reopened", "proposed_fix", "pending_verification", "legacy_accepted_unverified"}
+    active_issues = [i for i in state.review_issues if i.status in unresolved_statuses]
     dim_map: dict[AuditGateId, tuple[ReviewDimension, ...]] = {
         "logic": ("logic", "rubric_gap"),
         "evidence_refs": ("evidence_refs",),
@@ -490,13 +714,13 @@ def sync_audit_gates_from_issues(state: SessionState) -> None:
     }
     gates: list[AuditGate] = []
     for gid in ("logic", "evidence_refs", "narrative_deai", "format_consistency"):
-        related = [i for i in open_issues if i.dimension in dim_map[gid]]
+        related = [i for i in active_issues if i.dimension in dim_map[gid]]
         if any(i.severity == "critical" for i in related):
             st = "failed"
-            note = f"存在 {sum(1 for i in related if i.severity == 'critical')} 项关键问题待修改"
+            note = f"存在 {sum(1 for i in related if i.severity == 'critical')} 项未验证通过的关键问题"
         elif any(i.severity == "major" for i in related):
             st = "warning"
-            note = f"存在 {len(related)} 项建议优化点"
+            note = f"存在 {len(related)} 项待复核优化点"
         else:
             st = "passed"
             note = "未发现阻塞问题" if not related else f"仅 {len(related)} 项细节润色建议"
@@ -522,30 +746,51 @@ async def run_isolated_review(
     submitted_issues: list[dict[str, Any]] | None = None,
     replace_open: bool = True,
     llm_client: Any | None = None,
+    cli_reviewer_invoke: Any | None = None,
 ) -> dict[str, Any]:
-    """Run isolated review (or record explicit structured issues) and persist into SessionState.review_issues."""
+    """Run snapshot-bound isolated review (API / LocalCLI / RuleOnly) with non-self-attestation verification (fixes D1)."""
     clean_sec = section_id.strip()
     drafts = store.list_latest_section_drafts(state.session_id)
+    ev_store = EvidenceStore(store.db_path)
 
+    is_adhoc_override = False
+    snapshot_id = ""
     if source_markdown.strip():
         target_md = source_markdown.strip()
+        if drafts:
+            assembled_stored = store.assemble_full_draft_markdown(state.session_id)
+            if str(assembled_stored.get("markdown") or "").strip() != target_md:
+                is_adhoc_override = True
     elif clean_sec:
         sec_draft = store.get_section_draft(state.session_id, clean_sec)
         target_md = str(sec_draft.get("content_md") or "").strip() if sec_draft else ""
     else:
-        assembled = store.assemble_full_draft_markdown(state.session_id)
-        target_md = str(assembled.get("markdown") or "").strip()
+        search_roots = (
+            [settings.uploads_dir / state.session_id, settings.sandbox_dir / state.session_id]
+            if settings is not None
+            else []
+        )
+        snap = ev_store.create_manuscript_snapshot(
+            state=state,
+            store=store,
+            search_roots=search_roots,
+            delivery_level="for_review",
+        )
+        snapshot_id = snap["snapshot_id"]
+        target_md = str(snap.get("frozen_assembled_markdown") or "").strip()
 
     rule_issues = run_rule_based_review(
         state,
         target_md,
-        drafts=drafts,
+        drafts=drafts if not is_adhoc_override else [],
         only_section_id=clean_sec,
     )
 
     llm_issues: list[dict[str, Any]] = []
     summary = ""
     warning = ""
+    reviewer_backend: ReviewerBackendKind = "rule_only"
+    execution_status: ReviewExecStatus = "degraded"
     engine = "deterministic_rules"
 
     if isinstance(submitted_issues, list) and submitted_issues:
@@ -567,19 +812,30 @@ async def run_isolated_review(
                 }
             )
         engine = "agent_submitted+rules"
+        reviewer_backend = "rule_only"
+        execution_status = "degraded"
     elif target_md:
-        llm_issues, summary, warning = await _call_isolated_reviewer_llm(
+        backend = select_reviewer_backend(
+            settings,
+            llm_client=llm_client,
+            cli_reviewer_invoke=cli_reviewer_invoke,
+        )
+        reviewer_backend = backend.backend_kind
+        llm_issues, summary, execution_status, warning = await backend.review(
             state=state,
             markdown_text=target_md,
+            drafts=drafts if not is_adhoc_override else [],
             prompts=prompts,
-            settings=settings,
-            llm_client=llm_client,
             only_section_id=clean_sec,
         )
-        if llm_issues:
+        # Fix D1 zero-issue misjudgment: determine engine by backend + execution_status, NOT `if llm_issues:`
+        if reviewer_backend == "api" and execution_status == "succeeded":
             engine = "isolated_llm+rules"
+        elif reviewer_backend == "local_cli" and execution_status == "succeeded":
+            engine = "local_cli+rules"
+        else:
+            engine = "deterministic_rules"
 
-    # Merge LLM / submitted issues first, then non-duplicate rule issues
     merged_inputs: list[dict[str, Any]] = []
     seen_keys: set[tuple[str, str, str]] = set()
     now_iso = datetime.now(timezone.utc).isoformat()
@@ -596,9 +852,71 @@ async def run_isolated_review(
             {
                 **raw,
                 "source": raw.get("source") or "isolated_reviewer",
+                "snapshot_id": snapshot_id,
                 "created_at": raw.get("created_at") or now_iso,
             }
         )
+
+    checked_sections = (
+        [clean_sec]
+        if clean_sec
+        else [str(d.get("section_id") or "") for d in drafts if d.get("section_id")]
+    )
+    review_scope: Any = "adhoc_preview" if is_adhoc_override else ("section" if clean_sec else "full")
+
+    # Ad-hoc temporary text review MUST NOT overwrite stored draft review issues or pass stored draft audit_gates (fixes D1/Reg02)
+    if is_adhoc_override:
+        ev_store.record_review_run(
+            session_id=state.session_id,
+            snapshot_id="",
+            review_scope="adhoc_preview",
+            reviewer_backend=reviewer_backend,
+            execution_status=execution_status,
+            checked_sections=[],
+            issue_count=len(merged_inputs),
+            critical_count=sum(1 for i in merged_inputs if i.get("severity") == "critical"),
+            summary=summary or "临时文本预览审校完成（未绑定会话冻结草稿，不影响正式门禁）。",
+            degraded_reason=warning,
+        )
+        return {
+            "ok": True,
+            "adhoc_preview": True,
+            "snapshot_id": "",
+            "engine": engine,
+            "reviewer_backend": reviewer_backend,
+            "execution_status": execution_status,
+            "word_count": estimate_academic_word_count(target_md) if target_md else 0,
+            "summary": summary or "临时文本预览审校完成（未绑定库中草稿快照，不影响正式门禁状态）。",
+            "open_counts": {
+                "critical": sum(1 for i in merged_inputs if i.get("severity") == "critical"),
+                "major": sum(1 for i in merged_inputs if i.get("severity") == "major"),
+                "minor": sum(1 for i in merged_inputs if i.get("severity") == "minor"),
+                "total_open": len(merged_inputs),
+            },
+            "issues": merged_inputs,
+            "warning": warning or "本次审校针对临时传入文本执行，不会覆盖会话已保存草稿的门禁状态。",
+        }
+
+    # Verify any previously pending_verification / proposed_fix issues against the fresh review findings
+    new_problem_sigs = {(m["dimension"], m["section_id"], m["problem"][:24]) for m in merged_inputs}
+    new_dims_present = {m["dimension"] for m in merged_inputs}
+    for existing in state.review_issues:
+        if existing.status in ("proposed_fix", "pending_verification"):
+            if clean_sec and existing.section_id and existing.section_id != clean_sec:
+                continue
+            sig = (existing.dimension, existing.section_id, existing.problem[:24])
+            still_has_placeholder = (
+                "占位" in existing.problem
+                and bool(re.search(r"\[(?:待补充|待填入|待实测|TODO)[^\]]*\]", target_md, re.IGNORECASE))
+            )
+            if sig in new_problem_sigs or still_has_placeholder:
+                existing.status = "reopened"
+                existing.resolved_at = ""
+            elif existing.dimension not in new_dims_present or (
+                execution_status == "succeeded" and reviewer_backend in ("api", "local_cli")
+            ):
+                existing.status = "verified"
+                existing.resolved_at = now_iso
 
     state.upsert_review_issues(
         merged_inputs,
@@ -609,15 +927,35 @@ async def run_isolated_review(
     if target_md and not clean_sec:
         sync_audit_gates_from_issues(state)
 
-    store.save_state(state)
-
-    open_issues = [i for i in state.review_issues if i.status == "open"]
+    open_like = {"open", "reopened", "proposed_fix", "pending_verification"}
+    open_issues = [i for i in state.review_issues if i.status in open_like]
     counts = {
         "critical": sum(1 for i in open_issues if i.severity == "critical"),
         "major": sum(1 for i in open_issues if i.severity == "major"),
         "minor": sum(1 for i in open_issues if i.severity == "minor"),
         "total_open": len(open_issues),
     }
+
+    run_rec = ev_store.record_review_run(
+        session_id=state.session_id,
+        snapshot_id=snapshot_id,
+        review_scope=review_scope,
+        reviewer_backend=reviewer_backend,
+        execution_status=execution_status,
+        checked_sections=checked_sections,
+        issue_count=counts["total_open"],
+        critical_count=counts["critical"],
+        summary=summary,
+        degraded_reason=warning,
+    )
+    state.latest_review_run_id = run_rec["review_run_id"]
+    for iss in state.review_issues:
+        if iss.status in ("open", "reopened") and not iss.review_run_id:
+            iss.review_run_id = run_rec["review_run_id"]
+            iss.snapshot_id = snapshot_id
+
+    store.save_state(state)
+
     if not summary:
         if not target_md:
             summary = "尚未检测到已保存的正文草稿，请先完成章节草稿保存。"
@@ -631,7 +969,12 @@ async def run_isolated_review(
 
     res: dict[str, Any] = {
         "ok": True,
+        "review_run_id": run_rec["review_run_id"],
+        "snapshot_id": snapshot_id,
         "engine": engine,
+        "reviewer_backend": reviewer_backend,
+        "execution_status": execution_status,
+        "checked_sections": checked_sections,
         "word_count": estimate_academic_word_count(target_md) if target_md else 0,
         "summary": summary,
         "open_counts": counts,

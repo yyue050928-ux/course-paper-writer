@@ -14,7 +14,7 @@
 <p align="center">
   <a href="https://github.com/yyue050928-ux/course-paper-writer/releases/download/v0.4.9/CoursePaperWriter-v0.4.9-promo.mp4"><strong>▶ 下载 / 观看 45 秒 1080p 完整有声宣传片（MP4）</strong></a>
   &nbsp;·&nbsp;
-  <a href="https://github.com/yyue050928-ux/course-paper-writer/releases/tag/v0.4.10">前往 v0.4.10 Release 下载桌面客户端</a>
+  <a href="https://github.com/yyue050928-ux/course-paper-writer/releases/tag/v0.2.0">前往 v0.2.0 Release 下载桌面客户端</a>
 </p>
 
 > 全片导览：`00:00` 暖羊皮纸工作台亮相 → `00:10` **v0.4.9 三步显式立项引导**（学科分流 / 写作场景 / 课件与教材锚定）→ `00:18` **科研绘图选项卡**（16 类图型 × 12 种视觉风格 × 14 套色盲安全配色）→ `00:27` KaTeX 公式与 Python 沙箱多面板实算出图 → `00:33` 四道审校门禁、多源引文核验与原生 Word / 答辩 PPT 闭环交付。
@@ -108,12 +108,12 @@ docker compose -f docker/docker-compose.yml up -d app
 - **本地构建桌面包（Windows / macOS）**：
   ```powershell
   .\.venv\Scripts\python.exe -m pip install -e ".[docs,science,desktop,packaging]"
-  .\.venv\Scripts\python.exe scripts/build_desktop.py --installer --version 0.4.10
+  .\.venv\Scripts\python.exe scripts/build_desktop.py --installer --version 0.2.0
   ```
 - **GitHub 自动发布安装包**：推送版本标签即可自动触发 `.github/workflows/release-desktop.yml`，构建并上传 Windows `.exe` 安装包与 macOS `.dmg` 到 GitHub Releases：
   ```bash
-  git tag v0.4.10
-  git push origin v0.4.10
+  git tag v0.2.0
+  git push origin v0.2.0
   ```
 
 ---

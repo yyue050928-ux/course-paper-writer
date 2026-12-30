@@ -9,6 +9,17 @@
       "type": "string",
       "description": "当前写作任务会话唯一标识。"
     },
+    "schema_version": {
+      "type": "integer",
+      "default": 2,
+      "description": "会话账本 Schema 版本号。"
+    },
+    "state_revision": {
+      "type": "integer",
+      "minimum": 1,
+      "default": 1,
+      "description": "端到端 CAS 乐观并发控制版本号。"
+    },
     "scenario": {
       "type": "string",
       "enum": ["term_paper", "lab_report", "course_design", "polish_and_defense"],
@@ -66,6 +77,12 @@
           "type": "boolean",
           "default": false,
           "description": "是否已在创作前与用户确认课程与学科大类。"
+        },
+        "discipline_confirmed_by": {
+          "type": "string",
+          "enum": ["", "user", "legacy", "auto_fallback"],
+          "default": "",
+          "description": "学科确认来源，仅 user 满足 G1 硬门禁。"
         },
         "onboarding_completed": {
           "type": "boolean",
@@ -288,8 +305,23 @@
           },
           "verification_status": {
             "type": "string",
-            "enum": ["unverified", "verified", "check_suggested", "needs_fix", "unverifiable"],
-            "default": "verified"
+            "enum": ["unverified", "verified", "check_suggested", "needs_fix", "unverifiable", "legacy_unverified_needs_check"],
+            "default": "unverified"
+          },
+          "existence_status": {
+            "type": "string",
+            "enum": ["unchecked", "verified", "not_found", "unverifiable"],
+            "default": "unchecked"
+          },
+          "metadata_status": {
+            "type": "string",
+            "enum": ["unchecked", "matched", "partial_mismatch", "needs_fix"],
+            "default": "unchecked"
+          },
+          "fulltext_status": {
+            "type": "string",
+            "enum": ["none", "abstract_only", "fulltext_accessible"],
+            "default": "none"
           },
           "verification_note": { "type": "string" }
         }
@@ -310,7 +342,7 @@
           "label": { "type": "string" },
           "status": {
             "type": "string",
-            "enum": ["pending", "passed", "warning", "failed"]
+            "enum": ["pending", "passed", "warning", "failed", "waived", "not_applicable"]
           },
           "notes": { "type": "string" }
         }
@@ -355,7 +387,18 @@
           "suggestion": { "type": "string", "default": "" },
           "status": {
             "type": "string",
-            "enum": ["open", "accepted", "user_edited", "dismissed"],
+            "enum": [
+              "open",
+              "proposed_fix",
+              "pending_verification",
+              "verified",
+              "reopened",
+              "accepted",
+              "user_edited",
+              "dismissed",
+              "user_dismissed",
+              "legacy_accepted_unverified"
+            ],
             "default": "open"
           },
           "decision_note": { "type": "string", "default": "" },

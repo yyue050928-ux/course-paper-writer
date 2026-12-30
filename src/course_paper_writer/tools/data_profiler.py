@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import csv
+import hashlib
 import math
 import statistics
 from collections import Counter
@@ -10,6 +11,14 @@ from pathlib import Path
 from typing import Any
 
 MAX_PROFILE_ROWS = 20_000
+
+
+def _sha256_path(path: Path) -> str:
+    h = hashlib.sha256()
+    with path.open("rb") as fh:
+        for chunk in iter(lambda: fh.read(65536), b""):
+            h.update(chunk)
+    return h.hexdigest()
 
 
 def _is_within(path: Path, root: Path) -> bool:
@@ -69,44 +78,64 @@ def _skewness(vals: list[float], mean_v: float, std_v: float) -> float | None:
     return round((n / ((n - 1) * (n - 2))) * m3, 3)
 
 
-def _read_tabular_rows(path: Path, sheet_name: str | None = None) -> tuple[list[str], list[list[Any]], bool]:
+def _read_tabular_rows(
+    path: Path, sheet_name: str | None = None
+) -> tuple[list[str], list[list[Any]], bool, int, str, list[str]]:
+    """Read tabular rows with exact total_rows counting and strict Excel sheet validation (fixes D8)."""
     ext = path.suffix.lower()
     if ext in {".csv", ".tsv"}:
         delim = "\t" if ext == ".tsv" else ","
         with path.open("r", encoding="utf-8-sig", errors="replace", newline="") as fh:
             reader = csv.reader(fh, delimiter=delim)
-            rows_raw = []
+            headers: list[str] = []
+            data_rows: list[list[Any]] = []
             truncated = False
+            total_data_rows = 0
             for idx, row in enumerate(reader):
-                if idx > MAX_PROFILE_ROWS:
+                if not any(cell.strip() for cell in row):
+                    continue
+                if not headers:
+                    headers = [str(c).strip() or f"col_{i+1}" for i, c in enumerate(row)]
+                    continue
+                total_data_rows += 1
+                if len(data_rows) < MAX_PROFILE_ROWS:
+                    data_rows.append(row)
+                else:
                     truncated = True
-                    break
-                if any(cell.strip() for cell in row):
-                    rows_raw.append(row)
-        if not rows_raw:
-            return [], [], False
-        headers = [str(c).strip() or f"col_{i+1}" for i, c in enumerate(rows_raw[0])]
-        return headers, rows_raw[1:], truncated
+        return headers, data_rows, truncated, total_data_rows, "", []
 
     if ext == ".xlsx":
         import openpyxl
 
         wb = openpyxl.load_workbook(path, read_only=True, data_only=True)
         try:
-            ws = wb[sheet_name] if (sheet_name and sheet_name in wb.sheetnames) else wb.active
-            headers: list[str] = []
-            data_rows: list[list[Any]] = []
+            available = list(wb.sheetnames)
+            if sheet_name:
+                if sheet_name not in available:
+                    raise ValueError(
+                        f"指定的工作表 `{sheet_name}` 不存在。文件 `{path.name}` 中的真实工作表清单为：{', '.join(available)}。"
+                    )
+                ws = wb[sheet_name]
+                actual_sheet = sheet_name
+            else:
+                ws = wb.active
+                actual_sheet = ws.title if ws is not None else (available[0] if available else "")
+            headers = []
+            data_rows = []
             truncated = False
-            for idx, row in enumerate(ws.iter_rows(values_only=True)):
-                if idx == 0:
+            total_data_rows = 0
+            for row in ws.iter_rows(values_only=True):
+                if not any(c is not None and str(c).strip() != "" for c in row):
+                    continue
+                if not headers:
                     headers = [str(c).strip() if c is not None else f"col_{i+1}" for i, c in enumerate(row)]
                     continue
-                if idx > MAX_PROFILE_ROWS:
-                    truncated = True
-                    break
-                if any(c is not None and str(c).strip() != "" for c in row):
+                total_data_rows += 1
+                if len(data_rows) < MAX_PROFILE_ROWS:
                     data_rows.append(list(row))
-            return headers, data_rows, truncated
+                else:
+                    truncated = True
+            return headers, data_rows, truncated, total_data_rows, actual_sheet, available
         finally:
             wb.close()
 
@@ -129,15 +158,20 @@ def profile_dataset(
         }
 
     try:
-        headers, rows, truncated = _read_tabular_rows(resolved, sheet_name=sheet_name)
+        headers, rows, truncated, total_rows, actual_sheet_name, available_sheets = _read_tabular_rows(
+            resolved, sheet_name=sheet_name
+        )
     except Exception as exc:
         return {"ok": False, "error": f"解析数据表失败：{exc}"}
 
     if not headers or not rows:
         return {"ok": False, "error": f"数据文件 `{resolved.name}` 为空或缺少有效数据行。"}
 
+    file_sha256 = _sha256_path(resolved)
     n_rows = len(rows)
     n_cols = len(headers)
+    calculation_scope = "sampled" if truncated else "full"
+    range_sig = f"rows:1-{n_rows}/{total_rows};cols:{n_cols}"
 
     columns_summary: list[dict[str, Any]] = []
     numeric_cols: list[str] = []
@@ -329,12 +363,27 @@ def profile_dataset(
         },
     ]
 
+    if truncated:
+        warnings.insert(
+            0,
+            f"抽样截断提示（D8）：文件 `{resolved.name}` 共有 {total_rows} 行，本次剖析仅读取前 {n_rows} 行（calculation_scope='sampled'），"
+            "正文与图表绝不可将其描述为全量统计；如需全量分析请在 python_sandbox 中分块处理。",
+        )
+
     return {
         "ok": True,
         "file_name": resolved.name,
+        "sha256": file_sha256,
+        "actual_sheet_name": actual_sheet_name,
+        "available_sheets": available_sheets,
         "row_count": n_rows,
+        "total_rows": total_rows,
+        "processed_rows": n_rows,
         "column_count": n_cols,
         "truncated": truncated,
+        "is_truncated": truncated,
+        "calculation_scope": calculation_scope,
+        "range_sig": range_sig,
         "numeric_columns": numeric_cols,
         "categorical_columns": categorical_cols,
         "group_column": active_group,

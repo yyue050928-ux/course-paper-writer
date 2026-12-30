@@ -1,36 +1,61 @@
 import type {
   AcademicProfile,
+  AgentRunRecord,
   ApprovalMode,
   ArtifactItem,
   AssignmentBrief,
   AuthUser,
   AvailableModelsResponse,
   BriefParseResponse,
+  CandidateRevision,
   CitationStyleType,
+  ClaimWithLinks,
   CLIQuotaResponse,
   CLIStatusResponse,
+  ConflictPayload,
+  DatasetProfileRecord,
+  DeliveryLevel,
+  DeliveryRunRecord,
   DisciplineType,
   DraftSectionStatus,
+  EvidenceItem,
+  GuardrailsResponse,
   HealthInfo,
   LLMProviderType,
+  LockedBlock,
+  MCPServerConfig,
   MemoryDisciplineType,
   MemoryStatusType,
   ModelSettingsInfo,
   ReviewDimension,
   ReviewIssue,
   ReviewIssueStatus,
+  ReviewRunRecord,
   RubricItem,
   SaveModelSettingsPayload,
   ScenarioType,
   SectionDraftRecord,
   SessionListItem,
   SessionState,
+  StaleNodeItem,
+  TaskNodeItem,
   TextbookCandidate,
   TextbookImportResponse,
   TextbookSearchResponse,
+  TraceSummaryResponse,
   UploadedFileItem,
+  VerifiedReference,
   WritingMemoryItem,
 } from "./types";
+
+export class ConflictError extends Error {
+  payload: ConflictPayload;
+  constructor(payload: ConflictPayload) {
+    super(payload.error || "保存发生版本冲突，请合并后再保存。");
+    this.name = "ConflictError";
+    this.payload = payload;
+  }
+}
 
 const TOKEN_KEY = "cpw_jwt_token";
 
@@ -60,8 +85,12 @@ async function apiFetch<T>(path: string, init: RequestInit = {}): Promise<T> {
     let detail = `请求失败 (${resp.status})`;
     try {
       const data = await resp.json();
+      if (resp.status === 409 && data?.conflict) {
+        throw new ConflictError(data as ConflictPayload);
+      }
       if (data?.detail) detail = String(data.detail);
-    } catch {
+    } catch (err) {
+      if (err instanceof ConflictError) throw err;
       // ignore non-json error body
     }
     throw new Error(detail);
@@ -244,6 +273,8 @@ export const api = {
       status?: DraftSectionStatus;
       change_note?: string;
       restore_version?: number;
+      base_section_version?: number;
+      expected_state_revision?: number;
     }
   ) =>
     apiFetch<{
@@ -413,6 +444,130 @@ export const api = {
     const sep = relativeUrl.includes("?") ? "&" : "?";
     return token ? `${relativeUrl}${sep}token=${encodeURIComponent(token)}` : relativeUrl;
   },
+
+  // === v2.2 Control, Evidence, Guardrails, Candidates, Plan, Traces & MCP ===
+  getTraces: (sessionId: string) =>
+    apiFetch<TraceSummaryResponse>(`/api/sessions/${sessionId}/traces`),
+
+  getEvidences: (sessionId: string) =>
+    apiFetch<{
+      ok: boolean;
+      evidences: EvidenceItem[];
+      claims: ClaimWithLinks[];
+      review_runs: ReviewRunRecord[];
+      delivery_runs: DeliveryRunRecord[];
+      profiled_dataset_records: DatasetProfileRecord[];
+      verified_references: VerifiedReference[];
+    }>(`/api/sessions/${sessionId}/evidences`),
+
+  getGuardrails: (sessionId: string, deliveryLevel: DeliveryLevel = "final_delivery") =>
+    apiFetch<GuardrailsResponse>(
+      `/api/sessions/${sessionId}/guardrails?delivery_level=${encodeURIComponent(deliveryLevel)}`
+    ),
+
+  waiveGuardrail: (sessionId: string, payload: { gate_id: string; reason: string; snapshot_id?: string }) =>
+    apiFetch<{ ok: boolean; waiver: Record<string, unknown> }>(
+      `/api/sessions/${sessionId}/guardrails/waive`,
+      { method: "POST", body: JSON.stringify(payload) }
+    ),
+
+  deliverManuscript: (
+    sessionId: string,
+    payload: {
+      delivery_level: DeliveryLevel;
+      target_format: "docx" | "tex" | "pdf";
+      output_path: string;
+      require_visual?: boolean;
+    }
+  ) =>
+    apiFetch<{
+      ok: boolean;
+      guardrail_blocked?: boolean;
+      snapshot_superseded?: boolean;
+      error?: string;
+      output_path?: string;
+      delivery_id?: string;
+      snapshot_id?: string;
+      validation?: { status?: string; visual_note?: string; errors?: string[] };
+      blocking_gates?: Array<{ gate_id: string; title: string; reason: string }>;
+      state: SessionState;
+      artifacts: ArtifactItem[];
+    }>(`/api/sessions/${sessionId}/deliver`, {
+      method: "POST",
+      body: JSON.stringify(payload),
+    }),
+
+  listCandidates: (sessionId: string, sectionId?: string) =>
+    apiFetch<{ ok: boolean; candidates: CandidateRevision[]; locked_blocks: LockedBlock[] }>(
+      `/api/sessions/${sessionId}/candidates${sectionId ? `?section_id=${encodeURIComponent(sectionId)}` : ""}`
+    ),
+
+  acceptCandidate: (sessionId: string, revisionId: string) =>
+    apiFetch<{ ok: boolean; state: SessionState }>(
+      `/api/sessions/${sessionId}/candidates/${encodeURIComponent(revisionId)}/accept`,
+      { method: "POST" }
+    ),
+
+  acceptCandidatePartial: (sessionId: string, revisionId: string, accepted_block_indices: number[]) =>
+    apiFetch<{ ok: boolean; needs_re_review: boolean; candidate: CandidateRevision }>(
+      `/api/sessions/${sessionId}/candidates/${encodeURIComponent(revisionId)}/partial`,
+      { method: "POST", body: JSON.stringify({ accepted_block_indices }) }
+    ),
+
+  rejectCandidate: (sessionId: string, revisionId: string) =>
+    apiFetch<{ ok: boolean }>(
+      `/api/sessions/${sessionId}/candidates/${encodeURIComponent(revisionId)}/reject`,
+      { method: "POST" }
+    ),
+
+  lockBlock: (sessionId: string, payload: { section_id: string; text: string; reason?: string }) =>
+    apiFetch<{ ok: boolean; locked_block: LockedBlock; locked_blocks: LockedBlock[] }>(
+      `/api/sessions/${sessionId}/locked-blocks`,
+      { method: "POST", body: JSON.stringify(payload) }
+    ),
+
+  unlockBlock: (sessionId: string, blockId: string) =>
+    apiFetch<{ ok: boolean; locked_blocks: LockedBlock[] }>(
+      `/api/sessions/${sessionId}/locked-blocks/${encodeURIComponent(blockId)}`,
+      { method: "DELETE" }
+    ),
+
+  getPlan: (sessionId: string) =>
+    apiFetch<{
+      ok: boolean;
+      latest_run: AgentRunRecord | null;
+      tasks: TaskNodeItem[];
+      plan_revisions: Array<{ revision_num: number; trigger_reason: string; created_at: string }>;
+      stale_nodes: StaleNodeItem[];
+      pending_approvals: Array<{ request_id: string; kind: string; tool_name: string; args: Record<string, unknown> }>;
+    }>(`/api/sessions/${sessionId}/plan`),
+
+  resumeRun: (sessionId: string, runId: string, addendum = "") =>
+    apiFetch<{ ok: boolean; run: AgentRunRecord }>(
+      `/api/sessions/${sessionId}/runs/${encodeURIComponent(runId)}/resume`,
+      { method: "POST", body: JSON.stringify({ addendum }) }
+    ),
+
+  listMcpServers: () =>
+    apiFetch<{ ok: boolean; desktop_mode: boolean; servers: MCPServerConfig[] }>("/api/mcp/servers"),
+
+  saveMcpServer: (payload: MCPServerConfig) =>
+    apiFetch<{ ok: boolean; server: MCPServerConfig; servers: MCPServerConfig[] }>("/api/mcp/servers", {
+      method: "POST",
+      body: JSON.stringify(payload),
+    }),
+
+  deleteMcpServer: (serverId: string) =>
+    apiFetch<{ ok: boolean; servers: MCPServerConfig[] }>(
+      `/api/mcp/servers/${encodeURIComponent(serverId)}`,
+      { method: "DELETE" }
+    ),
+
+  discoverMcpServer: (serverId: string) =>
+    apiFetch<{ ok: boolean; degraded?: boolean; error?: string; tools: Array<{ name: string; description?: string }> }>(
+      `/api/mcp/servers/${encodeURIComponent(serverId)}/discover`,
+      { method: "POST" }
+    ),
 };
 
 export interface StreamHandlers {

@@ -345,7 +345,7 @@ def test_isolated_reviewer_ledger_retention_and_stage_warnings(p3_settings: Sett
     assert "reminder" not in upd_res
     assert any("关键审校建议" in w for w in upd_res.get("stage_warnings", []))
 
-    # 4. save_section_draft tool with resolved_issue_ids closes the critical issue as accepted
+    # 4. save_section_draft tool with resolved_issue_ids transitions issue to pending_verification (no self-attestation)
     open_crit = next(i for i in state.review_issues if i.status == "open" and i.severity == "critical")
     save_tool_res = asyncio.run(
         registry.execute(
@@ -363,7 +363,7 @@ def test_isolated_reviewer_ledger_retention_and_stage_warnings(p3_settings: Sett
     reloaded = store.load_state("rev_sess", user_id="u1")
     assert reloaded is not None
     closed = next(i for i in reloaded.review_issues if i.issue_id == open_crit.issue_id)
-    assert closed.status == "accepted"
+    assert closed.status == "pending_verification"
 
 
 def test_phase3_draft_and_review_rest_endpoints(p3_settings: Settings) -> None:

@@ -55,6 +55,7 @@ def test_schemas_are_valid_and_aligned(test_settings: Settings) -> None:
         "run_independent_review",
         "resolve_review_issue",
         "document_exporter",
+        "session_rag_search",
         "export_defense_pptx",
     ]
 
@@ -312,7 +313,9 @@ def test_agent_end_to_end_mock_loop(test_settings: Settings) -> None:
             )
 
     fake_client = SimpleNamespace(chat=SimpleNamespace(completions=_FakeCompletions()))
-    agent = CourseworkAgent(settings=test_settings, client=fake_client)
+    from course_paper_writer.approval import ApprovalPolicy
+
+    agent = CourseworkAgent(settings=test_settings, client=fake_client, approval_policy=ApprovalPolicy(mode="auto"))
 
     turn = asyncio.run(agent.chat("帮我算一下单摆实验数据", session_id="e2e_01"))
     assert "1.7944" in turn.reply

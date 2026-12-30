@@ -25,12 +25,27 @@ import {
   Wand2,
   X,
 } from "lucide-react";
-import { api } from "../api";
+import { api, ConflictError } from "../api";
+import { ConflictMergeModal } from "./ConflictMergeModal";
+import { DraftDiffViewer } from "./DraftDiffViewer";
+import { EvidenceDrawer } from "./EvidenceDrawer";
+import { GuardrailCard } from "./GuardrailCard";
+import { TaskPlanPanel } from "./TaskPlanPanel";
 import type {
+  AgentRunRecord,
   ArtifactItem,
   AssignmentBrief,
   AuditGateStatus,
+  CandidateRevision,
   CitationStyleType,
+  ClaimWithLinks,
+  ConflictPayload,
+  DatasetProfileRecord,
+  DeliveryLevel,
+  DeliveryRunRecord,
+  EvidenceItem,
+  GuardrailsResponse,
+  LockedBlock,
   ReviewDimension,
   ReviewIssueStatus,
   ReviewSeverity,
@@ -38,6 +53,9 @@ import type {
   RubricItem,
   SectionDraftRecord,
   SessionState,
+  StaleNodeItem,
+  TaskNodeItem,
+  TraceSummaryResponse,
   VerificationStatus,
 } from "../types";
 import {
@@ -54,6 +72,7 @@ const REF_BADGE_MAP: Record<VerificationStatus, { label: string; cls: string }> 
   needs_fix: { label: "必修正", cls: "bg-rose-50 text-rose-700 ring-rose-200/80" },
   unverifiable: { label: "待人工", cls: "bg-stone-100 text-stone-600 ring-stone-200/80" },
   unverified: { label: "未核验", cls: "bg-stone-100 text-stone-500 ring-stone-200/80" },
+  legacy_unverified_needs_check: { label: "旧版待核", cls: "bg-amber-50 text-amber-700 ring-amber-200/80" },
 };
 
 const GATE_STYLE_MAP: Record<AuditGateStatus, { label: string; cls: string }> = {
@@ -61,6 +80,8 @@ const GATE_STYLE_MAP: Record<AuditGateStatus, { label: string; cls: string }> = 
   warning: { label: "留意", cls: "bg-amber-50 text-amber-700" },
   failed: { label: "阻塞", cls: "bg-rose-50 text-rose-700" },
   pending: { label: "待检", cls: "bg-stone-100 text-stone-500" },
+  waived: { label: "已豁免", cls: "bg-amber-50 text-amber-800" },
+  not_applicable: { label: "不适用", cls: "bg-stone-100 text-stone-400" },
 };
 
 const RUBRIC_STATUS_MAP: Record<RubricCoverageStatus, { label: string; cls: string }> = {
@@ -78,9 +99,15 @@ const SEVERITY_BADGE_MAP: Record<ReviewSeverity, { cls: string }> = {
 
 const ISSUE_STATUS_LABEL: Record<ReviewIssueStatus, { label: string; cls: string }> = {
   open: { label: "待处理", cls: "bg-claude-50 text-claude-700" },
+  proposed_fix: { label: "已提修订", cls: "bg-amber-50 text-amber-700" },
+  pending_verification: { label: "待复核", cls: "bg-amber-50 text-amber-800" },
+  verified: { label: "复核通过", cls: "bg-emerald-50 text-emerald-700" },
+  reopened: { label: "复核退回", cls: "bg-rose-50 text-rose-700" },
   accepted: { label: "AI已修改", cls: "bg-emerald-50 text-emerald-700" },
   user_edited: { label: "我已自改", cls: "bg-teal-50 text-teal-700" },
   dismissed: { label: "已忽略", cls: "bg-stone-100 text-stone-500" },
+  user_dismissed: { label: "已忽略", cls: "bg-stone-100 text-stone-500" },
+  legacy_accepted_unverified: { label: "旧版未复核", cls: "bg-amber-50 text-amber-700" },
 };
 
 interface Props {
@@ -157,17 +184,103 @@ export function InspectorPanel({
   const [showResolvedIssues, setShowResolvedIssues] = useState(false);
   const [updatingIssueId, setUpdatingIssueId] = useState<string | null>(null);
 
+  // v2.2 Control-centric panels: Plan, Evidence Drawer, Candidates/Diff, Guardrails, 409 Conflict & Traces
+  const [planRun, setPlanRun] = useState<AgentRunRecord | null>(null);
+  const [planTasks, setPlanTasks] = useState<TaskNodeItem[]>([]);
+  const [planRevs, setPlanRevs] = useState<Array<{ revision_num: number; trigger_reason: string; created_at: string }>>([]);
+  const [staleNodes, setStaleNodes] = useState<StaleNodeItem[]>([]);
+  const [showEvidenceDrawer, setShowEvidenceDrawer] = useState(false);
+  const [evData, setEvData] = useState<{
+    evidences: EvidenceItem[];
+    claims: ClaimWithLinks[];
+    datasets: DatasetProfileRecord[];
+    deliveries: DeliveryRunRecord[];
+  }>({ evidences: [], claims: [], datasets: [], deliveries: [] });
+  const [candidates, setCandidates] = useState<CandidateRevision[]>([]);
+  const [lockedBlocks, setLockedBlocks] = useState<LockedBlock[]>([]);
+  const [deliveryLevel, setDeliveryLevel] = useState<DeliveryLevel>("final_delivery");
+  const [guardrails, setGuardrails] = useState<GuardrailsResponse | null>(null);
+  const [delivering, setDelivering] = useState(false);
+  const [conflictModal, setConflictModal] = useState<ConflictPayload | null>(null);
+  const [traces, setTraces] = useState<TraceSummaryResponse | null>(null);
+
   const sessionId = state?.session_id || "";
   const draftMetaSig = JSON.stringify(
     (state?.draft_sections || []).map((d) => `${d.section_id}:${d.version}:${d.word_count}`)
   );
+
+  const refreshPlanAndTraces = async (sid: string) => {
+    if (!sid) return;
+    try {
+      const [p, t] = await Promise.all([api.getPlan(sid), api.getTraces(sid)]);
+      setPlanRun(p.latest_run);
+      setPlanTasks(p.tasks || []);
+      setPlanRevs(p.plan_revisions || []);
+      setStaleNodes(p.stale_nodes || []);
+      setTraces(t);
+    } catch {
+      // ignore transient error
+    }
+  };
+
+  const refreshGuardrails = async (sid: string, level: DeliveryLevel) => {
+    if (!sid) return;
+    try {
+      const g = await api.getGuardrails(sid, level);
+      setGuardrails(g);
+    } catch {
+      // ignore
+    }
+  };
+
+  const refreshCandidates = async (sid: string) => {
+    if (!sid) return;
+    try {
+      const c = await api.listCandidates(sid);
+      setCandidates(c.candidates || []);
+      setLockedBlocks(c.locked_blocks || []);
+    } catch {
+      // ignore
+    }
+  };
+
+  const openEvidenceDrawer = async () => {
+    setShowEvidenceDrawer(true);
+    if (!sessionId) return;
+    try {
+      const res = await api.getEvidences(sessionId);
+      setEvData({
+        evidences: res.evidences || [],
+        claims: res.claims || [],
+        datasets: res.profiled_dataset_records || [],
+        deliveries: res.delivery_runs || [],
+      });
+    } catch {
+      // ignore
+    }
+  };
 
   useEffect(() => {
     setActiveSectionId(null);
     setAssembledPreview(null);
     setAddingNewSection(false);
     setReviewSummary("");
+    setConflictModal(null);
+    if (sessionId) {
+      void refreshPlanAndTraces(sessionId);
+    }
   }, [sessionId]);
+
+  useEffect(() => {
+    if (!sessionId) return;
+    if (tab === "drafts") {
+      void refreshCandidates(sessionId);
+    } else if (tab === "artifacts") {
+      void refreshGuardrails(sessionId, deliveryLevel);
+    } else if (tab === "outline") {
+      void refreshPlanAndTraces(sessionId);
+    }
+  }, [sessionId, tab, deliveryLevel, state?.state_revision]);
 
   useEffect(() => {
     if (!sessionId || tab !== "drafts") return;
@@ -270,6 +383,8 @@ export function InspectorPanel({
         status: "revised",
         change_note: restoreVer ? `恢复至版本 v${restoreVer}` : "手动编辑保存",
         restore_version: restoreVer,
+        base_section_version: restoreVer || addingNewSection ? undefined : (previewVersion ?? undefined),
+        expected_state_revision: restoreVer || addingNewSection ? undefined : state?.state_revision,
       });
       onStateSync?.(res.state);
       setSectionVersions(res.versions || []);
@@ -284,7 +399,11 @@ export function InspectorPanel({
         restoreVer ? `已恢复至版本 v${restoreVer}（保存为 v${res.draft.version}）` : `已保存章节草稿 v${res.draft.version}`
       );
     } catch (err) {
-      onNotify?.(err instanceof Error ? err.message : "保存章节草稿失败");
+      if (err instanceof ConflictError) {
+        setConflictModal(err.payload);
+      } else {
+        onNotify?.(err instanceof Error ? err.message : "保存章节草稿失败");
+      }
     } finally {
       setSavingDraft(false);
     }
@@ -575,6 +694,29 @@ export function InspectorPanel({
       <div className="flex-1 overflow-y-auto p-4">
         {tab === "outline" && (
           <div className="space-y-4">
+            <div className="flex items-center justify-between gap-2">
+              <span className="text-[11px] text-stone-500">
+                状态版本 r{state?.state_revision ?? 1}
+              </span>
+              <button
+                type="button"
+                onClick={() => void openEvidenceDrawer()}
+                className="inline-flex items-center gap-1 rounded-lg border border-claude-200 bg-white px-2.5 py-1 text-[11px] font-medium text-claude-700 hover:bg-claude-50"
+              >
+                <BookOpen className="h-3 w-3" />
+                证据溯源与口径抽屉
+              </button>
+            </div>
+            <TaskPlanPanel
+              latestRun={planRun}
+              tasks={planTasks}
+              revisions={planRevs}
+              staleNodes={staleNodes}
+              onRefreshAffected={() =>
+                onQuickPrompt("请基于变更影响依赖图，仅定向更新受上游数据或要求变更影响的统计、图表、章节与答辩 PPT。")
+              }
+              onReload={() => void refreshPlanAndTraces(sessionId)}
+            />
             {/* Assignment Brief & Rubric Alignment Matrix */}
             <div
               data-testid="inspector-brief-matrix"
@@ -983,6 +1125,33 @@ export function InspectorPanel({
 
         {tab === "drafts" && (
           <div className="space-y-3" data-testid="inspector-drafts-panel">
+            {(candidates.some((c) => c.status === "pending") || lockedBlocks.length > 0) && (
+              <DraftDiffViewer
+                candidates={candidates}
+                lockedBlocks={lockedBlocks}
+                onAcceptAll={async (revId) => {
+                  const r = await api.acceptCandidate(sessionId, revId);
+                  onStateSync?.(r.state);
+                  await refreshCandidates(sessionId);
+                  onNotify?.("已接受候选修订稿并更新正式草稿");
+                }}
+                onAcceptPartial={async (revId, idxs) => {
+                  await api.acceptCandidatePartial(sessionId, revId, idxs);
+                  await refreshCandidates(sessionId);
+                  onNotify?.("已按勾选段落重组新候选修订稿，建议先独立复核");
+                }}
+                onReject={async (revId) => {
+                  await api.rejectCandidate(sessionId, revId);
+                  await refreshCandidates(sessionId);
+                  onNotify?.("已拒绝该候选修订稿，正式草稿保持不变");
+                }}
+                onUnlockBlock={async (bid) => {
+                  await api.unlockBlock(sessionId, bid);
+                  await refreshCandidates(sessionId);
+                  onNotify?.("已解锁该保护段落");
+                }}
+              />
+            )}
             {/* Summary & Quick Actions */}
             <div className="rounded-2xl border border-claude-200/80 bg-white/90 p-3 shadow-2xs">
               <div className="flex items-center justify-between gap-2">
@@ -1556,6 +1725,42 @@ export function InspectorPanel({
 
         {tab === "artifacts" && (
           <div className="space-y-3">
+            <GuardrailCard
+              guardrails={guardrails}
+              deliveryLevel={deliveryLevel}
+              onChangeLevel={(lv) => setDeliveryLevel(lv)}
+              onWaiveGate={async (gateId, reason) => {
+                await api.waiveGuardrail(sessionId, {
+                  gate_id: gateId,
+                  reason,
+                  snapshot_id: state?.active_snapshot_id,
+                });
+                await refreshGuardrails(sessionId, deliveryLevel);
+                onNotify?.(`已签发 ${gateId} 知情豁免令牌（将如实记录于交付清单）`);
+              }}
+              onDeliver={async (lv, fmt) => {
+                setDelivering(true);
+                try {
+                  const res = await api.deliverManuscript(sessionId, {
+                    delivery_level: lv,
+                    target_format: fmt,
+                    output_path: `course_paper.${fmt}`,
+                  });
+                  onStateSync?.(res.state);
+                  await refreshGuardrails(sessionId, lv);
+                  if (res.ok) {
+                    onNotify?.(`四步交付成功（${res.validation?.status || "structure_passed"}）`);
+                  } else {
+                    onNotify?.(res.error || "门禁拦截，请先处理未通过项或签发豁免");
+                  }
+                } catch (e) {
+                  onNotify?.(e instanceof Error ? e.message : "交付失败");
+                } finally {
+                  setDelivering(false);
+                }
+              }}
+              delivering={delivering}
+            />
             {placeholders.length > 0 && (
               <div className="space-y-1.5 rounded-2xl border border-claude-200/75 bg-claude-50/35 p-2.5">
                 <div className="flex items-center gap-1 text-[10.5px] font-semibold text-claude-700">
@@ -1624,6 +1829,23 @@ export function InspectorPanel({
         )}
       </div>
 
+      {/* Collapsible Runtime Tracing & Token Watermark Footer */}
+      {traces && traces.totals.span_count > 0 && (
+        <details className="border-t border-stone-200/70 bg-stone-50/70 px-3 py-2 text-[10.5px] text-stone-600">
+          <summary className="cursor-pointer select-none font-medium text-stone-700">
+            运行轨迹与消耗 · {traces.totals.prompt_tokens + traces.totals.completion_tokens} tok · {(traces.totals.latency_ms / 1000).toFixed(1)}s
+          </summary>
+          <div className="mt-1.5 space-y-1">
+            {Object.entries(traces.by_role).map(([role, r]) => (
+              <div key={role} className="flex justify-between font-mono text-[10px]">
+                <span>{role} ({r.calls})</span>
+                <span>{r.prompt_tokens + r.completion_tokens} tok</span>
+              </div>
+            ))}
+          </div>
+        </details>
+      )}
+
       {/* Quick Workflow & Export Footer */}
       <div className="grid grid-cols-3 gap-1.5 border-t border-stone-200/80 p-3">
         <button
@@ -1662,6 +1884,38 @@ export function InspectorPanel({
           答辩PPT
         </button>
       </div>
+
+      <EvidenceDrawer
+        open={showEvidenceDrawer}
+        onClose={() => setShowEvidenceDrawer(false)}
+        evidences={evData.evidences}
+        claims={evData.claims}
+        datasets={evData.datasets}
+        references={refs}
+        deliveries={evData.deliveries}
+      />
+
+      <ConflictMergeModal
+        conflict={conflictModal}
+        onClose={() => setConflictModal(null)}
+        onResolve={async (merged, latestRev, latestSecVer) => {
+          if (!conflictModal || !sessionId) return;
+          const res = await api.saveDraft(sessionId, conflictModal.section_id, {
+            title: editTitle.trim() || conflictModal.section_id,
+            content_md: merged,
+            status: "revised",
+            change_note: "409 冲突三方合并保存",
+            base_section_version: latestSecVer,
+            expected_state_revision: latestRev,
+          });
+          onStateSync?.(res.state);
+          setEditContent(res.draft.content_md);
+          setPreviewVersion(res.draft.version);
+          setSectionVersions(res.versions || []);
+          setConflictModal(null);
+          onNotify?.(`冲突合并保存成功（v${res.draft.version}）`);
+        }}
+      />
     </aside>
   );
 }

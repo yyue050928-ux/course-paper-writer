@@ -28,11 +28,12 @@ import type {
 } from "../types";
 import { AcademicProfilePane } from "./AcademicProfilePane";
 import { CLIQuotaOverview, type CLITarget } from "./CLIQuotaOverview";
+import { MCPSettingsPane } from "./MCPSettingsPane";
 
 interface Props {
   open: boolean;
   initialSettings: ModelSettingsInfo | null;
-  initialTab?: "api" | "cli" | "profile";
+  initialTab?: "api" | "cli" | "profile" | "mcp";
   cliQuotas?: Record<CLITarget, CLIQuotaInfo> | null;
   loadingCliQuotas?: boolean;
   onRefreshCliQuotas?: (forceRefresh?: boolean) => Promise<void> | void;
@@ -95,7 +96,7 @@ export function SettingsModal({
   onClose,
   onSaved,
 }: Props) {
-  const [modalSection, setModalSection] = useState<"model" | "profile">("model");
+  const [modalSection, setModalSection] = useState<"model" | "profile" | "mcp">("model");
   const [backendTab, setBackendTab] = useState<"api" | "cli">("api");
   const [cliProvider, setCliProvider] = useState<CLITarget>("codex_cli");
   const [cliModel, setCliModel] = useState("");
@@ -164,7 +165,7 @@ export function SettingsModal({
 
   useEffect(() => {
     if (!open) return;
-    setModalSection(initialTab === "profile" ? "profile" : "model");
+    setModalSection(initialTab === "profile" ? "profile" : initialTab === "mcp" ? "mcp" : "model");
     if (!initialSettings) return;
     const initProvider = initialSettings.llm_provider || "api";
     if (
@@ -374,8 +375,8 @@ export function SettingsModal({
           </button>
         </div>
 
-        {/* Top-level Modal Section Switcher: Model Connection vs Academic Profile */}
-        <div className="mb-4 grid grid-cols-2 gap-1.5 rounded-2xl bg-stone-100/90 p-1 ring-1 ring-stone-200/80">
+        {/* Top-level Modal Section Switcher: Model Connection vs Academic Profile vs MCP */}
+        <div className="mb-4 grid grid-cols-3 gap-1.5 rounded-2xl bg-stone-100/90 p-1 ring-1 ring-stone-200/80">
           <button
             type="button"
             data-testid="settings-model-tab-btn"
@@ -387,7 +388,7 @@ export function SettingsModal({
             }`}
           >
             <KeyRound className="h-3.5 w-3.5" />
-            大模型连接设置
+            大模型连接
           </button>
           <button
             type="button"
@@ -400,12 +401,27 @@ export function SettingsModal({
             }`}
           >
             <BookMarked className="h-3.5 w-3.5" />
-            我的写作档案
+            写作档案
+          </button>
+          <button
+            type="button"
+            data-testid="settings-mcp-tab-btn"
+            onClick={() => setModalSection("mcp")}
+            className={`flex items-center justify-center gap-1.5 rounded-xl py-2 text-xs font-semibold transition ${
+              modalSection === "mcp"
+                ? "bg-white text-claude-700 shadow-xs ring-1 ring-claude-200/80"
+                : "text-stone-600 hover:text-stone-900"
+            }`}
+          >
+            <PlugZap className="h-3.5 w-3.5" />
+            MCP 扩展
           </button>
         </div>
 
         {modalSection === "profile" ? (
           <AcademicProfilePane onProfileUpdated={onProfileUpdated} onNotify={onNotify} />
+        ) : modalSection === "mcp" ? (
+          <MCPSettingsPane />
         ) : (
           <>
 

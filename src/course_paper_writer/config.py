@@ -54,7 +54,9 @@ class Settings:
     llm_base_url: str = "https://api.deepseek.com/v1"
     llm_model: str = "deepseek-chat"
     llm_temperature: float = 0.3
+    llm_context_window: int = 0  # 0 = infer from model name
     max_tool_steps: int = 12
+    telemetry_jsonl: bool = False
     web_search_provider: str = ""
     web_search_api_key: str = ""
     academic_contact_email: str = ""
@@ -108,7 +110,9 @@ class Settings:
             llm_base_url=os.getenv("LLM_BASE_URL", "https://api.deepseek.com/v1").strip(),
             llm_model=os.getenv("LLM_MODEL", "deepseek-chat").strip(),
             llm_temperature=float(os.getenv("LLM_TEMPERATURE", "0.3")),
+            llm_context_window=int(os.getenv("LLM_CONTEXT_WINDOW", "0")),
             max_tool_steps=int(os.getenv("MAX_TOOL_STEPS", "12")),
+            telemetry_jsonl=os.getenv("CPW_TELEMETRY_JSONL", "").strip().lower() in {"1", "true", "yes", "on"},
             web_search_provider=os.getenv("WEB_SEARCH_PROVIDER", "").strip().lower(),
             web_search_api_key=os.getenv("WEB_SEARCH_API_KEY", "").strip(),
             academic_contact_email=os.getenv("ACADEMIC_CONTACT_EMAIL", "").strip(),

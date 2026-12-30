@@ -36,7 +36,8 @@ export type VerificationStatus =
   | "verified"
   | "check_suggested"
   | "needs_fix"
-  | "unverifiable";
+  | "unverifiable"
+  | "legacy_unverified_needs_check";
 
 export type AuditGateId =
   | "logic"
@@ -44,7 +45,12 @@ export type AuditGateId =
   | "narrative_deai"
   | "format_consistency";
 
-export type AuditGateStatus = "pending" | "passed" | "warning" | "failed";
+export type AuditGateStatus = "pending" | "passed" | "warning" | "failed" | "waived" | "not_applicable";
+export type DeliveryLevel = "draft_preview" | "for_review" | "final_delivery";
+export type GateState = "passed" | "failed" | "not_applicable" | "waived" | "pending";
+export type TaskScopeMode = "full_workflow" | "review_only" | "polish_sections" | "format_only" | "preview_only";
+export type RequirementSourceType = "assignment_brief" | "rubric" | "teacher_notice" | "sample_paper" | "user_outline";
+export type RequirementLevel = "mandatory" | "recommended" | "reference";
 
 export type ApprovalMode = "strict" | "confirm" | "auto";
 
@@ -182,6 +188,7 @@ export interface ProjectMeta {
   course_name: string;
   discipline?: DisciplineType;
   discipline_confirmed?: boolean;
+  discipline_confirmed_by?: "" | "user" | "legacy" | "auto_fallback";
   onboarding_completed?: boolean;
   major: string;
   title: string;
@@ -237,6 +244,10 @@ export interface RubricItem {
   coverage_status?: RubricCoverageStatus;
   covered: boolean;
   evidence_pointer?: string;
+  source_type?: RequirementSourceType;
+  source_location?: string;
+  requirement_level?: RequirementLevel;
+  evidence_stale?: boolean;
 }
 
 export interface OutlineSection {
@@ -264,6 +275,10 @@ export interface VerifiedReference {
   source: "academic_search" | "user_upload" | "web_standard";
   verification_status?: VerificationStatus;
   verification_note?: string;
+  existence_status?: "unchecked" | "verified" | "not_found" | "unverifiable";
+  metadata_status?: "unchecked" | "matched" | "partial_mismatch" | "needs_fix";
+  fulltext_status?: "none" | "abstract_only" | "fulltext_accessible";
+  verified_at?: string;
 }
 
 export interface PlaceholderItem {
@@ -312,7 +327,17 @@ export type ReviewDimension =
   | "rubric_gap";
 
 export type ReviewSeverity = "critical" | "major" | "minor";
-export type ReviewIssueStatus = "open" | "accepted" | "user_edited" | "dismissed";
+export type ReviewIssueStatus =
+  | "open"
+  | "proposed_fix"
+  | "pending_verification"
+  | "verified"
+  | "reopened"
+  | "accepted"
+  | "user_edited"
+  | "dismissed"
+  | "user_dismissed"
+  | "legacy_accepted_unverified";
 
 export interface ReviewIssue {
   issue_id: string;
@@ -399,11 +424,47 @@ export const MEMORY_DISCIPLINE_LABELS: Record<MemoryDisciplineType, string> = {
   medical_interdisciplinary: "医农交叉 / 通识",
 };
 
+export interface LockedBlock {
+  block_id: string;
+  section_id: string;
+  text: string;
+  reason?: string;
+  locked_at?: string;
+}
+
+export interface DatasetProfileRecord {
+  file_name: string;
+  sha256: string;
+  actual_sheet_name?: string;
+  range_sig?: string;
+  total_rows: number;
+  processed_rows: number;
+  is_truncated: boolean;
+  calculation_scope: "full" | "sampled" | "filtered";
+  profiled_at?: string;
+}
+
+export interface TaskScope {
+  mode: TaskScopeMode;
+  allowed_sections?: string[];
+  forbidden_tools?: string[];
+  auto_accept_low_risk_edits?: boolean;
+}
+
 export interface SessionState {
   session_id: string;
+  schema_version?: number;
+  state_revision?: number;
   scenario: ScenarioType | null;
   loaded_skills: SkillName[];
   stage: StageType;
+  task_scope?: TaskScope | null;
+  profiled_dataset_records?: DatasetProfileRecord[];
+  locked_blocks?: LockedBlock[];
+  active_snapshot_id?: string;
+  latest_review_run_id?: string;
+  latest_delivery_id?: string;
+  pptx_snapshot_id?: string;
   project_meta: ProjectMeta;
   assignment_brief?: AssignmentBrief | null;
   rubric_items?: RubricItem[];
@@ -415,6 +476,185 @@ export interface SessionState {
   placeholders: PlaceholderItem[];
   audit_gates?: AuditGate[];
   review_issues?: ReviewIssue[];
+}
+
+export interface ConflictPayload {
+  conflict: boolean;
+  error: string;
+  session_id: string;
+  expected_state_revision?: number | null;
+  current_state_revision?: number | null;
+  section_id: string;
+  base_section_version?: number | null;
+  current_section_version?: number | null;
+  base_content: string;
+  current_content: string;
+  incoming_content: string;
+}
+
+export interface GateEvaluation {
+  gate_id: string;
+  title: string;
+  status: GateState;
+  reason: string;
+  waivable: boolean;
+  waiver_token?: string;
+  details?: Record<string, unknown>;
+}
+
+export interface GuardrailsResponse {
+  ok: boolean;
+  delivery_level: DeliveryLevel;
+  snapshot_id: string;
+  can_proceed: boolean;
+  blocking_gates: GateEvaluation[];
+  waivers: Array<Record<string, unknown>>;
+  gates: Record<string, GateEvaluation>;
+}
+
+export interface EvidenceItem {
+  evidence_id: string;
+  source_type: string;
+  source_file: string;
+  source_version: number;
+  sha256: string;
+  location: string;
+  total_rows: number;
+  processed_rows: number;
+  is_truncated: boolean;
+  actual_sheet_name: string;
+  calculation_scope: "full" | "sampled" | "filtered";
+  verification_status: string;
+  is_stale: boolean;
+  created_at: string;
+}
+
+export interface ClaimEvidenceLink {
+  link_id: string;
+  claim_id: string;
+  evidence_id: string;
+  support_status: "supported" | "partial" | "contradicted" | "insufficient";
+  supporting_excerpt: string;
+  source_location: string;
+  verified_at: string;
+}
+
+export interface ClaimWithLinks {
+  claim_id: string;
+  section_id: string;
+  claim_text: string;
+  linked_rubrics: string[];
+  links: ClaimEvidenceLink[];
+}
+
+export interface ReviewRunRecord {
+  review_run_id: string;
+  snapshot_id: string;
+  review_scope: string;
+  reviewer_backend: "api" | "local_cli" | "rule_only";
+  execution_status: "succeeded" | "degraded" | "failed";
+  checked_sections: string[];
+  issue_count: number;
+  critical_count: number;
+  summary: string;
+  stale: boolean;
+  created_at: string;
+}
+
+export interface DeliveryRunRecord {
+  delivery_id: string;
+  snapshot_id: string;
+  state_revision: number;
+  delivery_level: DeliveryLevel;
+  files_manifest: Array<{ file: string; path?: string; sha256?: string }>;
+  validation_result: { status?: string; visual_note?: string; errors?: string[] };
+  waivers: Array<{ gate_id?: string; reason?: string; waiver_token?: string }>;
+  status: string;
+  created_at: string;
+}
+
+export interface DiffBlock {
+  index: number;
+  op: "equal" | "replace" | "insert" | "delete";
+  old_text: string;
+  new_text: string;
+  highlights: Array<"number" | "formula" | "citation">;
+  low_risk_typo_only: boolean;
+}
+
+export interface CandidateRevision {
+  revision_id: string;
+  session_id: string;
+  section_id: string;
+  base_version: number;
+  base_content_md: string;
+  proposed_content_md: string;
+  diff_blocks: DiffBlock[];
+  linked_issue_ids: string[];
+  change_note: string;
+  status: string;
+  created_at: string;
+}
+
+export interface TaskNodeItem {
+  task_id: string;
+  title: string;
+  goal: string;
+  depends_on: string[];
+  status: "pending" | "in_progress" | "blocked" | "awaiting_confirm" | "completed" | "skipped" | "stale";
+  notes: string;
+}
+
+export interface StaleNodeItem {
+  node_id: string;
+  kind: string;
+  label: string;
+  stale_reason: string;
+}
+
+export interface AgentRunRecord {
+  run_id: string;
+  session_id: string;
+  goal: string;
+  status: "pending" | "running" | "awaiting_approval" | "paused" | "cancelled" | "failed" | "outcome_uncertain" | "completed";
+  current_task_id: string;
+  pause_reason: string;
+  updated_at: string;
+}
+
+export interface TraceSummaryResponse {
+  session_id: string;
+  totals: {
+    prompt_tokens: number;
+    completion_tokens: number;
+    cached_tokens: number;
+    latency_ms: number;
+    span_count: number;
+  };
+  by_role: Record<string, { prompt_tokens: number; completion_tokens: number; cached_tokens: number; latency_ms: number; calls: number }>;
+  spans: Array<{
+    span_id: string;
+    span_kind: string;
+    role: string;
+    name: string;
+    prompt_tokens: number;
+    completion_tokens: number;
+    latency_ms: number;
+    status: string;
+    created_at: string;
+  }>;
+}
+
+export interface MCPServerConfig {
+  server_id?: string;
+  name: string;
+  transport: "stdio" | "http";
+  command?: string;
+  args?: string[];
+  url?: string;
+  headers?: Record<string, string>;
+  enabled?: boolean;
+  read_only_hint?: boolean;
 }
 
 export interface BriefParseResponse {
@@ -617,6 +857,7 @@ export const TOOL_LABELS: Record<string, string> = {
   update_session_state: "同步状态账本",
   parse_assignment_brief: "解析作业要求与评分点",
   file_parser: "解析课程文档",
+  session_rag_search: "跨文档证据检索",
   profile_dataset: "剖析数据与选图顾问",
   academic_search: "检索学术文献",
   textbook_search: "在线查找电子教材",
